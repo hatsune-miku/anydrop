@@ -70,6 +70,13 @@ try {
     await themeDialog.getByRole('radio', { name: '葡萄', exact: true }).check()
     await themeDialog.getByRole('radio', { name: '深色', exact: true }).check()
     await themeDialog.getByRole('radio', { name: '浅色文字', exact: true }).check()
+    const buttonBorder = themeDialog.getByRole('checkbox', { name: '普通按钮细边框', exact: true })
+    const textSelection = themeDialog.getByRole('checkbox', { name: '允许文本选中', exact: true })
+    assert(!(await buttonBorder.isChecked()))
+    assert(!(await textSelection.isChecked()))
+    await buttonBorder.check()
+    await textSelection.check()
+    assert.notEqual(await moreButton.evaluate((button) => getComputedStyle(button).boxShadow), 'none')
     await page.evaluate(() => {
       window.__pauseSettingsSave = true
     })
@@ -91,6 +98,8 @@ try {
     )
     await theme.click()
     await themeDialog.getByRole('radio', { name: '自定义', exact: true }).check()
+    assert(!(await buttonBorder.isChecked()), 'Button borders are remembered per scheme')
+    assert(await textSelection.isChecked(), 'Text selection applies across schemes')
     const color = themeDialog.getByLabel('HEX / RGB', { exact: true })
     await color.fill('not-a-color')
     assert(await applyTheme.isDisabled(), 'Invalid custom color cannot be applied')
@@ -111,7 +120,8 @@ try {
     )
     assert.equal(saved.appearanceTheme, 'custom')
     assert.equal(saved.appearanceConfig.customColor, '#524396')
-    assert.deepEqual(saved.appearanceConfig.options.grape, { mode: 'dark', foreground: 'light' })
+    assert.equal(saved.appearanceConfig.allowTextSelection, true)
+    assert.deepEqual(saved.appearanceConfig.options.grape, { mode: 'dark', foreground: 'light', buttonBorder: true })
     assert.deepEqual(saved.appearanceConfig.options.custom, { mode: 'system', foreground: 'dark' })
     assert.equal(saved.appearanceDensity, 'comfortable')
     assert.equal(saved.darkMode, null)
@@ -126,6 +136,11 @@ try {
       await auxiliary.goto(`${process.env.VISUAL_URL || 'http://127.0.0.1:1420'}/?window=${label}`)
       await auxiliary.waitForFunction(() => document.querySelector('.app-theme')?.dataset.theme === 'custom')
       assert.equal(await auxiliary.locator('.app-theme').getAttribute('data-density'), 'comfortable')
+      const selection = await auxiliary.locator('.app-theme').evaluate((node) => {
+        const style = getComputedStyle(node)
+        return style.userSelect || style.webkitUserSelect
+      })
+      assert.equal(selection, 'text')
       await auxiliary.evaluate((next) => window.__emit('snapshot', next), {
         ...snap,
         settings: { ...saved, appearanceTheme: 'blue', darkMode: true },
@@ -139,6 +154,7 @@ try {
     }
     await theme.click()
     await themeDialog.getByRole('radio', { name: '葡萄', exact: true }).check()
+    assert(await buttonBorder.isChecked(), 'Returning to a scheme restores its button borders')
     assert(
       await themeDialog.getByRole('radio', { name: '深色', exact: true }).isChecked(),
       'Each preset remembers its mode'

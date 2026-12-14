@@ -1,0 +1,110 @@
+[
+  {
+    "name": "webkit-light-main.png",
+    "changedPixels": 33459,
+    "rawChangedPixels": 50479,
+    "ratio": 0.04099362901249694
+  },
+  {
+    "name": "webkit-light-mac.png",
+    "changedPixels": 33431,
+    "rawChangedPixels": 50401,
+    "ratio": 0.04095932369517275
+  },
+  {
+    "name": "webkit-light-compact.png",
+    "changedPixels": 32548,
+    "rawChangedPixels": 47601,
+    "ratio": 0.055016903313049356
+  },
+  {
+    "name": "webkit-light-empty.png",
+    "changedPixels": 31114,
+    "rawChangedPixels": 45857,
+    "ratio": 0.038120558686596424
+  },
+  {
+    "name": "webkit-light-send.png",
+    "changedPixels": 34773,
+    "rawChangedPixels": 50167,
+    "ratio": 0.04260352854692477
+  },
+  {
+    "name": "webkit-light-hover.png",
+    "changedPixels": 33221,
+    "rawChangedPixels": 50353,
+    "ratio": 0.04070203381524136
+  },
+  {
+    "name": "webkit-light-hint.png",
+    "changedPixels": 33816,
+    "rawChangedPixels": 51235,
+    "ratio": 0.0414310218083803
+  },
+  {
+    "name": "webkit-light-receive.png",
+    "changedPixels": 10528,
+    "rawChangedPixels": 12455,
+    "ratio": 0.028255501878690286
+  },
+  {
+    "name": "webkit-light-preview.png",
+    "changedPixels": 0,
+    "rawChangedPixels": 0,
+    "ratio": 0
+  },
+  {
+    "name": "webkit-dark-main.png",
+    "changedPixels": 36347,
+    "rawChangedPixels": 52898,
+    "ratio": 0.04453197745650576
+  },
+  {
+    "name": "webkit-dark-mac.png",
+    "changedPixels": 36319,
+    "rawChangedPixels": 52820,
+    "ratio": 0.04449767213918157
+  },
+  {
+    "name": "webkit-dark-compact.png",
+    "changedPixels": 35096,
+    "rawChangedPixels": 49745,
+    "ratio": 0.05932386747802569
+  },
+  {
+    "name": "webkit-dark-empty.png",
+    "changedPixels": 33697,
+    "rawChangedPixels": 47961,
+    "ratio": 0.04128522420975251
+  },
+  {
+    "name": "webkit-dark-send.png",
+    "changedPixels": 37246,
+    "rawChangedPixels": 52416,
+    "ratio": 0.04563342318059299
+  },
+  {
+    "name": "webkit-dark-hover.png",
+    "changedPixels": 36109,
+    "rawChangedPixels": 52780,
+    "ratio": 0.044240382259250186
+  },
+  {
+    "name": "webkit-dark-hint.png",
+    "changedPixels": 36884,
+    "rawChangedPixels": 53719,
+    "ratio": 0.04518990443518745
+  },
+  {
+    "name": "webkit-dark-receive.png",
+    "changedPixels": 10671,
+    "rawChangedPixels": 12705,
+    "ratio": 0.02863929146537842
+  },
+  {
+    "name": "webkit-dark-preview.png",
+    "changedPixels": 0,
+    "rawChangedPixels": 0,
+    "ratio": 0
+  }
+]

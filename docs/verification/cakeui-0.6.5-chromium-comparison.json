@@ -1,0 +1,110 @@
+[
+  {
+    "name": "chromium-light-main.png",
+    "changedPixels": 32636,
+    "rawChangedPixels": 49054,
+    "ratio": 0.03998529772114678
+  },
+  {
+    "name": "chromium-light-mac.png",
+    "changedPixels": 32600,
+    "rawChangedPixels": 48966,
+    "ratio": 0.03994119088458711
+  },
+  {
+    "name": "chromium-light-compact.png",
+    "changedPixels": 29733,
+    "rawChangedPixels": 44224,
+    "ratio": 0.05025862068965517
+  },
+  {
+    "name": "chromium-light-empty.png",
+    "changedPixels": 30354,
+    "rawChangedPixels": 44607,
+    "ratio": 0.03718941435922568
+  },
+  {
+    "name": "chromium-light-send.png",
+    "changedPixels": 34118,
+    "rawChangedPixels": 49050,
+    "ratio": 0.04180102915951973
+  },
+  {
+    "name": "chromium-light-hover.png",
+    "changedPixels": 32437,
+    "rawChangedPixels": 48944,
+    "ratio": 0.039741484930164175
+  },
+  {
+    "name": "chromium-light-hint.png",
+    "changedPixels": 33027,
+    "rawChangedPixels": 49820,
+    "ratio": 0.040464346973780936
+  },
+  {
+    "name": "chromium-light-receive.png",
+    "changedPixels": 10541,
+    "rawChangedPixels": 12282,
+    "ratio": 0.02829039184111648
+  },
+  {
+    "name": "chromium-light-preview.png",
+    "changedPixels": 0,
+    "rawChangedPixels": 0,
+    "ratio": 0
+  },
+  {
+    "name": "chromium-dark-main.png",
+    "changedPixels": 33473,
+    "rawChangedPixels": 49065,
+    "ratio": 0.04101078167115903
+  },
+  {
+    "name": "chromium-dark-mac.png",
+    "changedPixels": 33437,
+    "rawChangedPixels": 48978,
+    "ratio": 0.04096667483459936
+  },
+  {
+    "name": "chromium-dark-compact.png",
+    "changedPixels": 30555,
+    "rawChangedPixels": 44227,
+    "ratio": 0.05164807302231237
+  },
+  {
+    "name": "chromium-dark-empty.png",
+    "changedPixels": 31111,
+    "rawChangedPixels": 44624,
+    "ratio": 0.03811688311688312
+  },
+  {
+    "name": "chromium-dark-send.png",
+    "changedPixels": 34060,
+    "rawChangedPixels": 49070,
+    "ratio": 0.04172996814506248
+  },
+  {
+    "name": "chromium-dark-hover.png",
+    "changedPixels": 33274,
+    "rawChangedPixels": 48955,
+    "ratio": 0.040766968880176425
+  },
+  {
+    "name": "chromium-dark-hint.png",
+    "changedPixels": 33743,
+    "rawChangedPixels": 49834,
+    "ratio": 0.04134158294535653
+  },
+  {
+    "name": "chromium-dark-receive.png",
+    "changedPixels": 9293,
+    "rawChangedPixels": 12281,
+    "ratio": 0.024940955448201824
+  },
+  {
+    "name": "chromium-dark-preview.png",
+    "changedPixels": 0,
+    "rawChangedPixels": 0,
+    "ratio": 0
+  }
+]

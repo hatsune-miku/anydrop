@@ -33,8 +33,11 @@ try {
       if (original.scrollHeight <= original.clientHeight) continue
       // Only recolor the native thumb for pixel detection; preserve production geometry and track styling.
       await container.evaluate((element) => element.style.setProperty('--cake-scrollbar-thumb', '#0000ff'))
+      // Start away from both edges so the first measurement also triggers a real scroll.
+      await container.evaluate((element) => (element.scrollTop = (element.scrollHeight - element.clientHeight) / 2))
       for (const end of [false, true]) {
         await container.evaluate((element, bottom) => (element.scrollTop = bottom ? element.scrollHeight : 0), end)
+        await page.locator(`${selector}[data-cake-scrolling]`).waitFor({ state: 'attached', timeout: 2000 })
         const geometry = await container.evaluate((element) => ({
           clientHeight: element.clientHeight,
           scrollHeight: element.scrollHeight,
@@ -65,6 +68,14 @@ try {
       }
       await container.evaluate((element) => element.style.removeProperty('--cake-scrollbar-thumb'))
     }
+    await page.locator('.device-list[data-cake-scrolling]').waitFor({ state: 'detached', timeout: 2500 })
+    assert.equal(
+      await page
+        .locator('.device-list')
+        .evaluate((node) => getComputedStyle(node).getPropertyValue('--cake-scrollbar-ink').trim()),
+      'transparent',
+      'Idle scrollbars should disappear without changing the scrollable area'
+    )
     await page.getByRole('button', { name: '更多设置', exact: true }).click()
     await page.getByLabel('主题色与明暗', { exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '主题设置', exact: true })

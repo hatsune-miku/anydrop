@@ -1,6 +1,6 @@
 # CakeUI 接入与外观验证
 
-更新：2026-11-12。
+更新于 2026-12-14。
 
 ## 样式来源与实现
 
@@ -19,7 +19,7 @@ AnyDrop 的 SCSS 负责应用布局和业务状态；旧变量通过语义映射
 
 ## 安装包与维护
 
-当前使用官方 npm 注册表上的 **`@a1knla/cakeui@0.6.1`**，精确版本、下载地址和 integrity 写入 `yarn.lock`。临时 vendored 安装包已移除，克隆 AnyDrop 后直接 `yarn install --frozen-lockfile` 即可安装。
+当前使用官方 npm 注册表上的 **`@a1knla/cakeui@0.6.5`**，精确版本、下载地址和 integrity 写入 `yarn.lock`。临时 vendored 安装包已移除，克隆 AnyDrop 后直接 `yarn install --frozen-lockfile` 即可安装。
 
 历史版本 0.3.0 的 CakeUI 提交为 `4b6adeb5b5d9ddf222fdcc3b0b0cd11f32b01ec6`，发布标签为 `v0.3.0`。[发布工作流](https://github.com/hatsune-miku/cakeui/actions/runs/35437433832)已成功完成，注册表包摘要与经测试的安装包一致，见 [发布核验记录](verification/cakeui-npm-release.json)。这份核验记录保留为 0.3.0 的历史记录。
 
@@ -123,3 +123,9 @@ VISUAL_ENGINE=webkit yarn test:visual --migration
 AnyDrop 仅设置中文 locale 并复用库提供的交互；已删除原来的主题入口聚焦补丁。单组件菜单复用原生保存错误和重试逻辑；在主题设置中修改单组件时进入草稿，应用提交、取消撤销。新版自动文字按背景重新计算，所以视觉基线中的文字色与普通按钮底色会变化。
 
 生产构建、两个引擎的设置 / 快捷键 / 嵌套弹窗检查、空白处首次点击、组件菜单原生保存、全配色无边框检查与 36 个视觉场景均通过。基线经过人工检查后更新；两端对新基线的超阈值变化像素均为零，少量原始像素差异来自抗锯齿。详见 [0.6.1 回归记录](verification/cakeui-0.6.1-regression.json)及更新前的 [Chromium](verification/cakeui-0.6.1-chromium-comparison.json) / [WebKit](verification/cakeui-0.6.1-webkit-comparison.json) 对比。
+
+## 0.6.5 普通按钮与滚动条
+
+从 0.6.1 升级至 [0.6.5](https://github.com/hatsune-miku/cakeui/blob/v0.6.5/docs/design.md)，沿用组件库的默认按钮填充。粉色主题的普通按钮在 0.6.1 至 0.6.4 使用浅色 `#f3f3f2`、深色 `#39393c`，从 0.6.5 起分别为 `#e3c7cc`、`#513541`。「普通按钮细边框」仅控制描边，按配色保存。「允许文本选中」跨配色生效。两项默认关闭，沿用 version=2 的主题配置。
+
+滚动条空闲时自动隐藏。样式检查先触发真实滚动，再核对滑块两端的内缩位置与闲置隐藏行为。生产构建、两种引擎的桌面设置、接收浮窗、主题和滚动检查均通过。对照原基线的 [Chromium](verification/cakeui-0.6.5-chromium-comparison.json) 和 [WebKit](verification/cakeui-0.6.5-webkit-comparison.json) 结果，检查外观后更新了 32 张截图，预览窗口的 4 张截图没有变化。对新基线重跑 [36 个场景](verification/cakeui-0.6.5-regression.json)，超阈值变化像素均为零。
