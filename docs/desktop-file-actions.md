@@ -54,6 +54,7 @@ Windows 11 新式右键菜单暂时停用：不构建、签名或分发 MSIX 身
 
 ## 验证
 
+- macOS 下运行 `cargo test --locked --config "target.'cfg(unix)'.runner='leaks --noContent --atExit --'" -p anydrop --lib --test test_discovery_service discovery`，检查 mDNS 解析和 UDP 广播收发是否释放网卡列表。两个测试进程均应报告 `0 leaks`。
 - `cargo test -p anydrop --lib --test test_clipboard_limits --test test_clipboard_recovery`：包含 12 次 TCP 接收服务重启、半截连接、重复文本、图片与双网卡去重。
 - `cargo test -p anydrop-desktop-tauri --lib`
 - 双通道剪贴板回归以两个独立设备状态模拟 AnyDrop 网络投递与远程控制软件重写，覆盖不同到达顺序、文本换行转换、图片、连续 30 次主动重复复制及最终无待处理回流；另覆盖相同接收不重复写入 / 读取当前剪贴板、实际内容改变、缺失系统编号、读取竞态及失败恢复。此测试模拟远程控制软件的同步行为，不代表已完成特定 ToDesk 版本的双机实测。

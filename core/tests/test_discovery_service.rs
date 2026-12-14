@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn packet(
     address: Ipv4Addr,
@@ -37,8 +37,11 @@ fn unused_udp_port() -> u16 {
 
 #[test]
 fn broadcast_candidates_include_global_and_subnet_broadcasts() {
-    let local_addresses =
-        HashSet::from([Ipv4Addr::new(192, 168, 8, 23), Ipv4Addr::new(10, 1, 2, 3)]);
+    let local_addresses = HashSet::from([
+        Ipv4Addr::new(192, 168, 8, 23),
+        Ipv4Addr::new(10, 1, 2, 3),
+        Ipv4Addr::LOCALHOST,
+    ]);
 
     let broadcast_addresses = broadcast_addresses_for_local_addresses(&local_addresses);
 
@@ -46,6 +49,7 @@ fn broadcast_candidates_include_global_and_subnet_broadcasts() {
     assert!(broadcast_addresses.contains(&Ipv4Addr::new(192, 168, 8, 255)));
     assert!(broadcast_addresses.contains(&Ipv4Addr::new(10, 1, 2, 255)));
     assert!(broadcast_addresses.contains(&Ipv4Addr::new(10, 255, 255, 255)));
+    assert!(!broadcast_addresses.contains(&Ipv4Addr::new(127, 0, 0, 255)));
 }
 
 #[test]

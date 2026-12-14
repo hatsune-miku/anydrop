@@ -16,8 +16,21 @@
 //!      anyway so the caller still gets a swing at it — better than nothing.
 
 use if_addrs::{get_if_addrs, IfAddr};
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
+
+/// Fresh snapshot for UDP and mDNS discovery, including loopback.
+/// `if-addrs` frees the native getifaddrs list before returning on Unix.
+pub(crate) fn local_ipv4_addresses() -> std::io::Result<HashSet<Ipv4Addr>> {
+    Ok(get_if_addrs()?
+        .into_iter()
+        .filter_map(|iface| match iface.addr {
+            IfAddr::V4(v4) => Some(v4.ip),
+            IfAddr::V6(_) => None,
+        })
+        .collect())
+}
 
 /// Re-order the input so same-subnet candidates come first, others after.
 /// Relative order within each bucket is preserved.
@@ -26,10 +39,7 @@ pub fn rank_peer_ips(candidates: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
     let mut same_subnet = Vec::new();
     let mut others = Vec::new();
     for ip in candidates {
-        if locals
-            .iter()
-            .any(|(l, m)| in_same_subnet(*ip, *l, *m))
-        {
+        if locals.iter().any(|(l, m)| in_same_subnet(*ip, *l, *m)) {
             same_subnet.push(*ip);
         } else {
             others.push(*ip);

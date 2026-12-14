@@ -17,9 +17,10 @@
 
 use crate::network::peer::Peer;
 use crate::service::discovery_service::PeerCollectionType;
+use crate::util::network::local_ipv4_addresses;
 use log::{info, warn};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -153,7 +154,7 @@ fn handle_resolved(
 
     // Filter ourselves: if the announcement resolves to any of our own
     // interface IPs, it's our own broadcast bouncing back.
-    let mine = local_ipv4_set();
+    let mine = local_ipv4_addresses().unwrap_or_default();
     if addrs
         .iter()
         .any(|a| matches!(a, IpAddr::V4(v) if mine.contains(v)))
@@ -184,20 +185,6 @@ fn handle_resolved(
     }
 }
 
-/// Snapshot of our own IPv4 interface addresses, used to skip self-resolves.
-fn local_ipv4_set() -> HashSet<std::net::Ipv4Addr> {
-    local_ip_address::list_afinet_netifas()
-        .map(|v| {
-            v.into_iter()
-                .filter_map(|(_, ip)| match ip {
-                    IpAddr::V4(v4) => Some(v4),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn trim_dots(s: &str) -> String {
     s.trim_end_matches(".local")
         .trim_end_matches('.')
@@ -220,5 +207,26 @@ fn sanitize_instance(name: &str) -> String {
         "AnyDrop".to_string()
     } else {
         trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_skips_the_entire_announcement_if_one_address_is_local() {
+        let peers = PeerCollectionType::default();
+        let resolve = |addresses: &str| {
+            let info = ServiceInfo::new(SERVICE_TYPE, "peer", "peer.local.", addresses, 9819, None)
+                .unwrap();
+            handle_resolved(info, 0, &peers, None);
+        };
+
+        resolve("127.0.0.1,192.0.2.30");
+        assert!(peers.lock().unwrap().is_empty());
+
+        resolve("192.0.2.30");
+        assert_eq!(peers.lock().unwrap().len(), 1);
     }
 }

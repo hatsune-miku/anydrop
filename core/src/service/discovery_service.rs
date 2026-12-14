@@ -2,12 +2,13 @@ use crate::extension::ip_to_u32::ConvertIpU32;
 use crate::network::peer::Peer;
 use crate::proto::discovery_packet::DiscoveryPacket;
 use crate::service::ShouldInterruptFunctionType;
+use crate::util::network::local_ipv4_addresses;
 use log::{debug, error, info};
 use protobuf::Message;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::io::ErrorKind::{TimedOut, WouldBlock};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,34 +17,6 @@ const MAX_DISCOVERY_PACKET_BYTES: usize = 4096;
 
 pub type PeerCollectionType = Arc<Mutex<HashSet<Peer>>>;
 pub type PeerLastSeenType = Arc<Mutex<HashMap<String, Instant>>>;
-
-trait ToIpV4Addr {
-    fn to_ipv4_addr(&self) -> Option<Ipv4Addr>;
-}
-
-impl ToIpV4Addr for IpAddr {
-    fn to_ipv4_addr(&self) -> Option<Ipv4Addr> {
-        match self {
-            IpAddr::V4(ip) => Some(*ip),
-            IpAddr::V6(_) => None,
-        }
-    }
-}
-
-fn scan_local_addresses() -> Result<HashSet<Ipv4Addr>, local_ip_address::Error> {
-    Ok(local_ip_address::list_afinet_netifas()?
-        .iter()
-        .map(|(_, i)| i)
-        .filter(|i| i.is_ipv4() && !i.is_loopback())
-        .map(|i| i.to_ipv4_addr().unwrap())
-        .collect::<HashSet<Ipv4Addr>>())
-}
-
-fn scan_broadcast_addresses() -> Result<HashSet<Ipv4Addr>, local_ip_address::Error> {
-    Ok(broadcast_addresses_for_local_addresses(
-        &scan_local_addresses()?,
-    ))
-}
 
 pub fn broadcast_addresses_for_local_addresses(
     local_addresses: &HashSet<Ipv4Addr>,
@@ -272,8 +245,8 @@ impl DiscoveryService {
         device_id: &str,
     ) -> Result<(), io::Error> {
         let client_socket = Self::create_broadcast_socket(client_port)?;
-        let broadcast_addresses = match scan_broadcast_addresses() {
-            Ok(x) => x,
+        let broadcast_addresses = match local_ipv4_addresses() {
+            Ok(addresses) => broadcast_addresses_for_local_addresses(&addresses),
             Err(e) => {
                 error!("Failed to get broadcast addresses: {}", e);
                 return Err(io::Error::new(
@@ -366,7 +339,7 @@ impl DiscoveryService {
                 }
             };
 
-            if let Ok(local_addresses) = scan_local_addresses() {
+            if let Ok(local_addresses) = local_ipv4_addresses() {
                 let mut packet = match DiscoveryPacket::parse_from_bytes(&buf[..packet_size]) {
                     Ok(x) => x,
                     Err(e) => {
@@ -384,11 +357,8 @@ impl DiscoveryService {
                 // is genuinely reachable from us, which is the only address we
                 // should ever try for data connections.
                 if let SocketAddr::V4(v4_src) = src_addr {
-                    // Ignore our own broadcast looping back via loopback. The
-                    // self-check in handle_new_peer uses real-NIC addresses only
-                    // (loopback excluded), so a 127.0.0.1 source would otherwise
-                    // be added as a peer — making us send clipboard/files to
-                    // ourselves.
+                    // Reject the entire loopback range, even addresses that
+                    // aren't explicitly assigned to a local interface.
                     if v4_src.ip().is_loopback() || v4_src.ip().is_unspecified() {
                         continue;
                     }

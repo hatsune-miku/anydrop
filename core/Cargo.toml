@@ -6,7 +6,6 @@ authors = ["Zhen Guan", "Shijunyi Liu", "Jiabao Guo", "Chang Guan"]
 description = "Core library of AnyDrop, the fast, reliable and lightweight sync tool."
 
 [dependencies]
-local-ip-address = "0.5.4"
 log = "0.4"
 log4rs = "=1.2.0"
 hostname = "^0.3"
@@ -17,8 +16,7 @@ libc = "0.2.147"
 # maximize LAN discovery success rate (and to let other Bonjour-aware tools
 # see AnyDrop).
 mdns-sd = "0.12"
-# Enumerate local interfaces (with netmasks) so we can rank candidate peer
-# IPs by same-subnet reachability before falling back to a TCP probe.
+# Enumerate local interfaces for discovery and same-subnet peer ranking.
 if-addrs = "0.13"
 
 # transfer_v2: QUIC-based file/folder transfer
