@@ -1,6 +1,6 @@
 # CakeUI 接入与外观验证
 
-更新于 2026-12-14。
+更新于 2026-12-15。
 
 ## 样式来源与实现
 
@@ -19,7 +19,7 @@ AnyDrop 的 SCSS 负责应用布局和业务状态；旧变量通过语义映射
 
 ## 安装包与维护
 
-当前使用官方 npm 注册表上的 **`@a1knla/cakeui@0.6.5`**，精确版本、下载地址和 integrity 写入 `yarn.lock`。临时 vendored 安装包已移除，克隆 AnyDrop 后直接 `yarn install --frozen-lockfile` 即可安装。
+当前使用官方 npm 注册表上的 **`@a1knla/cakeui@0.7.0`**，精确版本、下载地址和 integrity 写入 `yarn.lock`。临时 vendored 安装包已移除，克隆 AnyDrop 后直接 `yarn install --frozen-lockfile` 即可安装。
 
 历史版本 0.3.0 的 CakeUI 提交为 `4b6adeb5b5d9ddf222fdcc3b0b0cd11f32b01ec6`，发布标签为 `v0.3.0`。[发布工作流](https://github.com/hatsune-miku/cakeui/actions/runs/35437433832)已成功完成，注册表包摘要与经测试的安装包一致，见 [发布核验记录](verification/cakeui-npm-release.json)。这份核验记录保留为 0.3.0 的历史记录。
 
@@ -126,6 +126,12 @@ AnyDrop 仅设置中文 locale 并复用库提供的交互；已删除原来的�
 
 ## 0.6.5 普通按钮与滚动条
 
-从 0.6.1 升级至 [0.6.5](https://github.com/hatsune-miku/cakeui/blob/v0.6.5/docs/design.md)，沿用组件库的默认按钮填充。粉色主题的普通按钮在 0.6.1 至 0.6.4 使用浅色 `#f3f3f2`、深色 `#39393c`，从 0.6.5 起分别为 `#e3c7cc`、`#513541`。「普通按钮细边框」仅控制描边，按配色保存。「允许文本选中」跨配色生效。两项默认关闭，沿用 version=2 的主题配置。
+从 0.6.1 升级至 [0.6.5](https://github.com/hatsune-miku/cakeui/blob/v0.6.5/docs/design.md)，沿用组件库的默认按钮填充。粉色主题的普通按钮在 0.6.1 至 0.6.4 使用浅色 `#f3f3f2`、深色 `#39393c`，在 0.6.5 中分别为 `#e3c7cc`、`#513541`。「普通按钮细边框」仅控制描边，按配色保存。「允许文本选中」跨配色生效。两项默认关闭，沿用 version=2 的主题配置。
 
 滚动条空闲时自动隐藏。样式检查先触发真实滚动，再核对滑块两端的内缩位置与闲置隐藏行为。生产构建、两种引擎的桌面设置、接收浮窗、主题和滚动检查均通过。对照原基线的 [Chromium](verification/cakeui-0.6.5-chromium-comparison.json) 和 [WebKit](verification/cakeui-0.6.5-webkit-comparison.json) 结果，检查外观后更新了 32 张截图，预览窗口的 4 张截图没有变化。对新基线重跑 [36 个场景](verification/cakeui-0.6.5-regression.json)，超阈值变化像素均为零。
+
+## 0.7.0 普通按钮恢复中性底色
+
+桌面端升级到 [CakeUI 0.7.0](https://github.com/hatsune-miku/cakeui/blob/v0.7.0/docs/design.md)。沿用组件库默认样式，粉色主题下「选择文件夹」和「发送剪贴板」的常态底色恢复为浅色 `#f3f3f2` 和深色 `#39393c`。悬停时保持中性，按下时显示柔和的主题色，松开后恢复。「选择文件」仍使用玫红色主按钮。
+
+生产构建在 Chromium 和 WebKit 上检查了浅深模式下的常态、悬停、按下和释放，以及桌面设置、滚动条和接收浮窗。对照 0.6.5 的 [Chromium](verification/cakeui-0.7.0-chromium-comparison.json) 和 [WebKit](verification/cakeui-0.7.0-webkit-comparison.json) 差异后，更新了 32 张包含普通按钮的截图，4 张预览窗口截图保持不变。[回归记录](verification/cakeui-0.7.0-regression.json)包含各状态的实测颜色与 36 个视觉场景的结果。

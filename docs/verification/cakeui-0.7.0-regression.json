@@ -1,0 +1,282 @@
+{
+  "date": "2026-12-15",
+  "cakeui": "0.7.0",
+  "cakeuiCommit": "d5cfa774b12d3879805a6976f17f7070ae30e47a",
+  "testedPackageIntegrity": "sha512-l+Bv2oN+9s1sCo05cflGtASSLZ2OVpE7txlUHcvIDE2NW2pk5ZoL0jFVeDBhLDipCAi7UiOzZG01H63+00/S5A==",
+  "registryVerification": "passed",
+  "productionBuild": "passed",
+  "playwright": "1.62.1",
+  "baseline": "tests/visual/baseline",
+  "pixelmatchThreshold": 0.02,
+  "maxRatio": 0.0001,
+  "buttonColors": [
+    {
+      "engine": "chromium",
+      "mode": "light",
+      "primary": "rgb(193, 69, 105)",
+      "secondary": "rgb(243, 243, 242)",
+      "hover": "rgb(244, 244, 244)",
+      "pressed": "rgb(245, 227, 231)",
+      "reset": "rgb(243, 243, 242)"
+    },
+    {
+      "engine": "chromium",
+      "mode": "dark",
+      "primary": "rgb(193, 69, 105)",
+      "secondary": "rgb(57, 57, 60)",
+      "hover": "rgb(70, 69, 72)",
+      "pressed": "rgb(67, 43, 52)",
+      "reset": "rgb(57, 57, 60)"
+    },
+    {
+      "engine": "webkit",
+      "mode": "light",
+      "primary": "rgb(193, 69, 105)",
+      "secondary": "rgb(243, 243, 242)",
+      "hover": "rgb(244, 244, 244)",
+      "pressed": "rgb(245, 227, 231)",
+      "reset": "rgb(243, 243, 242)"
+    },
+    {
+      "engine": "webkit",
+      "mode": "dark",
+      "primary": "rgb(193, 69, 105)",
+      "secondary": "rgb(57, 57, 60)",
+      "hover": "rgb(70, 69, 72)",
+      "pressed": "rgb(67, 43, 52)",
+      "reset": "rgb(57, 57, 60)"
+    }
+  ],
+  "chromium": {
+    "desktop": "passed",
+    "popup": "passed",
+    "theme": "passed",
+    "style": "passed",
+    "visual": [
+      {
+        "name": "chromium-light-main.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 10,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-light-mac.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 1,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-light-compact.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-light-empty.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 15,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-light-send.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-light-hover.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 9,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-light-hint.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-light-receive.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-light-preview.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-main.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-mac.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-compact.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 3,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-empty.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-send.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-hover.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 3,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-hint.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 3,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-receive.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "chromium-dark-preview.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      }
+    ]
+  },
+  "webkit": {
+    "desktop": "passed",
+    "popup": "passed",
+    "theme": "passed",
+    "style": "passed",
+    "visual": [
+      {
+        "name": "webkit-light-main.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-light-mac.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-light-compact.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-light-empty.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-light-send.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-light-hover.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-light-hint.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-light-receive.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-light-preview.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-main.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-mac.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-compact.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-empty.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-send.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-hover.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-hint.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-receive.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      },
+      {
+        "name": "webkit-dark-preview.png",
+        "changedPixels": 0,
+        "rawChangedPixels": 0,
+        "ratio": 0
+      }
+    ]
+  }
+}
