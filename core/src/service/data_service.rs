@@ -1,3 +1,4 @@
+use super::directory::{Directory, Route};
 use crate::network::peer::Peer;
 use crate::network::tcp_server::TcpServer;
 use crate::packet::data::magic_numbers::MagicNumbers;
@@ -9,8 +10,8 @@ use crate::service::handler::context::{ConnectionControl, HandlerContext};
 use crate::service::handler::{image_packet_handler, text_packet_handler};
 use crate::service::ShouldInterruptFunctionType;
 use log::{info, trace, warn};
-use std::io;
 use std::io::ErrorKind::{TimedOut, WouldBlock};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::thread::sleep;
@@ -28,6 +29,58 @@ impl DataService {
         Self {}
     }
 
+    // ADG1 | group (big endian) | sender session | recipient session.
+    // A legacy listener sees an oversized frame and closes before any content.
+    pub fn send_scoped(
+        dir: &Directory,
+        route: &Route,
+        peer: &Peer,
+        kind: MagicNumbers,
+        data: &Vec<u8>,
+        timeout: Duration,
+    ) -> io::Result<()> {
+        let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "设备或频段已变化");
+        if route.cross() || !dir.outgoing(peer.host(), route) {
+            return Err(denied());
+        }
+        let mut stream = connect(peer, peer.port(), timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        let mut hello = b"ADG1".to_vec();
+        hello.extend_from_slice(&dir.me.group.to_be_bytes());
+        hello.extend_from_slice(dir.me.session.as_bytes());
+        hello.extend_from_slice(route.to.session.as_bytes());
+        stream.write_all(&hello)?;
+        let mut ok = [0; 4];
+        stream.read_exact(&mut ok)?;
+        if &ok != b"ADOK" || !dir.outgoing(peer.host(), route) {
+            return Err(denied());
+        }
+        Self::send_packet(stream, kind, data)
+    }
+
+    fn accept_scope(stream: &mut TcpStream, dir: &Directory, host: &str) -> Option<Route> {
+        let mut header = [0u8; 72];
+        stream.set_read_timeout(Some(Duration::from_secs(4))).ok()?;
+        stream.read_exact(&mut header[..4]).ok()?;
+        if &header[..4] != b"ADG1" {
+            return None;
+        }
+        stream.read_exact(&mut header[4..]).ok()?;
+        let source = dir.find(host, false)?;
+        if header[4..8] != dir.me.group.to_be_bytes()
+            || &header[8..40] != source.identity.session.as_bytes()
+            || &header[40..] != dir.me.session.as_bytes()
+        {
+            return None;
+        }
+        stream.write_all(b"ADOK").ok()?;
+        Some(Route {
+            from: source.identity,
+            to: dir.me.clone(),
+        })
+    }
+
     pub fn send_once_with_retry(
         peer: &Peer,
         port: u16,
@@ -38,6 +91,14 @@ impl DataService {
         let stream = connect(peer, port, connect_timeout)?;
         info!("Connection established with {}.", peer.to_string());
 
+        Self::send_packet(stream, magic_number, data)
+    }
+
+    fn send_packet(
+        stream: TcpStream,
+        magic_number: MagicNumbers,
+        data: &Vec<u8>,
+    ) -> io::Result<()> {
         let mut dt = DataTransmit::from(stream)?;
 
         // Wrap with data packet.
@@ -103,13 +164,23 @@ impl DataService {
         }
     }
 
-    fn handle_peer(stream: TcpStream, context: DataServiceContext) {
+    fn handle_peer(mut stream: TcpStream, context: DataServiceContext) {
         let socket_addr = match stream.peer_addr() {
             Ok(addr) => addr,
             Err(_) => {
                 warn!("Failed to get peer address.");
                 return;
             }
+        };
+        let discovery = context.discovery_service();
+        let host = socket_addr.ip().to_string();
+        let scope = if let Some(dir) = discovery.directory() {
+            let Some(route) = Self::accept_scope(&mut stream, dir, &host) else {
+                return;
+            };
+            Some((dir, route))
+        } else {
+            None
         };
         let mut tt = match DataTransmit::from(stream) {
             Ok(transmit) => transmit,
@@ -144,6 +215,12 @@ impl DataService {
                 socket_addr,
                 data_packet.magic_number()
             );
+            if scope
+                .as_ref()
+                .is_some_and(|(dir, route)| dir.incoming(&host, route).is_none())
+            {
+                break;
+            }
             match Self::dispatch_data_packet(&mut tt, &data_packet, socket_addr, &context) {
                 ConnectionControl::CloseConnection => break,
                 ConnectionControl::Default => (),

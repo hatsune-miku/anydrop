@@ -247,6 +247,7 @@ export function installMock({ snap, label, platform, now, updaterConfigured = fa
       }
       if (cmd === 'install_app_update') return
       if (cmd === 'set_shortcut_recording') return
+      if (cmd === 'send_group_text') return
       if (cmd === 'accept_transfer') {
         snap.transfers = snap.transfers.map((t) => (t.key === args.transferKey ? { ...t, status: 4 } : t))
         window.__emit('snapshot', snap)

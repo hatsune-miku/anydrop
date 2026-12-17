@@ -1,4 +1,6 @@
 mod clipboard;
+mod groups;
+use anydrop::service::directory::{Directory, Identity};
 mod context_menu;
 #[cfg(desktop)]
 mod desktop;
@@ -233,6 +235,8 @@ struct AppSettings {
     receive_clipboard_enabled: bool,
     send_only_on_double_copy: bool,
     group_identity: u32,
+    #[serde(default)]
+    cross_group_enabled: bool,
     discovery_port: u16,
     data_port: u16,
     /// Display name advertised to peers. Defaults to the system hostname.
@@ -320,6 +324,7 @@ impl Default for AppSettings {
             receive_clipboard_enabled: true,
             send_only_on_double_copy: false,
             group_identity: 0,
+            cross_group_enabled: false,
             discovery_port: DEFAULT_DISCOVERY_PORT,
             data_port: DEFAULT_DATA_PORT,
             display_name: String::new(), // normalize_settings fills from OSUtil
@@ -336,12 +341,13 @@ impl Default for AppSettings {
     }
 }
 
-#[derive(Clone, SerdeSerialize)]
+#[derive(Clone, SerdeSerialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct PeerGroup {
     label: String,
     name: String,
     hosts: Vec<String>,
+    identity: Option<Identity>,
     /// Local-only nickname for this peer, keyed by the group key / device id
     /// (`name`). Overlaid at snapshot time from `Backend::peer_remarks`; never
     /// advertised, so the remote device cannot see how it has been labelled.
@@ -352,6 +358,8 @@ struct PeerGroup {
 #[derive(Clone, Deserialize, SerdeSerialize)]
 #[serde(rename_all = "camelCase")]
 struct Transfer {
+    #[serde(default)]
+    cross_group: Option<u32>,
     key: String,
     file_id: u8,
     file_name: String,
@@ -424,6 +432,7 @@ struct Snapshot {
     running: bool,
     settings: AppSettings,
     peers: Vec<PeerGroup>,
+    other_peers: Vec<PeerGroup>,
     transfers: Vec<Transfer>,
     last_clipboard_text: String,
     last_received_text: String,
@@ -440,6 +449,9 @@ struct ServiceRuntime {
 
 impl ServiceRuntime {
     fn stop(mut self) {
+        if let Some(dir) = self.service.discovery_service().directory() {
+            dir.close();
+        }
         self.stop.store(true, Ordering::SeqCst);
         for thread in self.threads.drain(..) {
             let _ = thread.join();
@@ -458,6 +470,7 @@ struct Backend {
     #[cfg(desktop)]
     events: Arc<local_api::events::Events>,
     peers: Arc<Mutex<Vec<PeerGroup>>>,
+    other_peers: Arc<Mutex<Vec<PeerGroup>>>,
     transfers: Arc<Mutex<HashMap<String, Transfer>>>,
     clipboard: Arc<Mutex<ClipboardState>>,
     receipts: Mutex<receipts::Receipts>,
@@ -521,6 +534,7 @@ fn apply_progress(
     let key = make_transfer_key(p.transfer_id);
     let mut map = transfers.lock().unwrap();
     let entry = map.entry(key.clone()).or_insert_with(|| Transfer {
+        cross_group: None,
         key: key.clone(),
         file_id: 0,
         file_name: initial_label.map(|s| s.to_string()).unwrap_or_else(|| {
@@ -590,7 +604,9 @@ fn apply_progress(
     if p.total_size > 0 {
         entry.total = p.total_size;
     }
-    entry.status = transfer_status_to_u8(p.status);
+    if p.status != TransferStatus::PendingDecision || entry.status == 1 {
+        entry.status = transfer_status_to_u8(p.status);
+    }
     // Stamp the start time the first time bytes actually flow (status becomes
     // in-progress) — this excludes the wait for the peer to accept.
     if entry.status == 4 && entry.started_at.is_none() {
@@ -680,6 +696,7 @@ impl Backend {
             running: self.is_running(),
             settings,
             peers,
+            other_peers: self.other_peers.lock().unwrap().clone(),
             transfers: self.transfer_list(),
             last_clipboard_text,
             last_received_text,
@@ -704,6 +721,12 @@ impl Backend {
             .map(|runtime| runtime.config.clone())
     }
 
+    fn directory(&self) -> Result<Arc<Directory>, String> {
+        self.service()
+            .and_then(|s| s.discovery_service().directory().cloned())
+            .filter(|d| d.open())
+            .ok_or_else(|| "服务未启动".into())
+    }
     fn service(&self) -> Option<Arc<AnyDropService>> {
         self.runtime
             .lock()
@@ -779,25 +802,6 @@ fn port_available(discovery_port: u16, data_port: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// Parse a host string list into IPv4 candidates, silently dropping anything
-/// non-IPv4. Used as a feeder for `anydrop::util::network::pick_best_peer`.
-fn parse_ipv4_list(hosts: &[String]) -> Vec<std::net::Ipv4Addr> {
-    hosts
-        .iter()
-        .filter_map(|h| h.parse::<std::net::Ipv4Addr>().ok())
-        .collect()
-}
-
-/// Pick the most reachable peer host string from a candidate list.
-///
-/// Same-subnet match first, TCP probe fallback to `data_port` second,
-/// best-ranked candidate as a last-resort hand-off third.
-fn best_reachable_host(hosts: &[String], data_port: u16) -> Option<String> {
-    let candidates = parse_ipv4_list(hosts);
-    anydrop::util::network::pick_best_peer(&candidates, data_port, Duration::from_millis(500))
-        .map(|sa| sa.ip().to_string())
-}
-
 fn group_peers(peers: impl Iterator<Item = Peer>) -> Vec<PeerGroup> {
     // Group by stable device id: a device's multiple addresses and/or
     // advertised hostnames collapse into one peer. Peers that predate the
@@ -859,6 +863,7 @@ fn group_peers(peers: impl Iterator<Item = Peer>) -> Vec<PeerGroup> {
             };
             PeerGroup {
                 label,
+                identity: None,
                 name: key, // group key = device id (remark key); never shown
                 hosts,
                 remark: None, // filled at snapshot time from peer_remarks
@@ -928,10 +933,16 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
     let discovery_stop = stop.clone();
     let discovery_peers = service.discovery_service().peers();
     let discovery_thread_peers = discovery_peers.clone();
-    let peer_last_seen: Arc<Mutex<HashMap<String, std::time::Instant>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-    let discovery_last_seen = peer_last_seen.clone();
-    let polling_last_seen = peer_last_seen.clone();
+    let directory = Directory::new(
+        settings.device_id.clone(),
+        settings.group_identity,
+        settings.data_port,
+        settings.cross_group_enabled,
+    );
+    service.discovery_service().use_directory(directory.clone());
+    let discovery_dir = directory.clone();
+    let polling_dir = directory.clone();
+    let other_cache = backend.other_peers.clone();
     let peer_cache = backend.peers.clone();
     let peer_app = app.clone();
     let discovery_config = config.clone();
@@ -945,7 +956,7 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
                 discovery_config.discovery_service_client_port,
                 discovery_config.discovery_service_server_port,
                 discovery_thread_peers.clone(),
-                Some(discovery_last_seen.clone()),
+                Some(discovery_dir.clone()),
                 Box::new(move || run_stop.load(Ordering::SeqCst)),
                 discovery_config.group_identifier,
                 discovery_display_name.clone(),
@@ -955,13 +966,9 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
         });
     }));
 
-    // mDNS / DNS-SD discovery runs alongside the UDP broadcast above and
-    // feeds the same peers set + last_seen map (so the existing TTL sweep
-    // applies uniformly).  HashSet<Peer> dedups by (host, port), so peers
-    // seen on both channels collapse to one entry automatically.
     let mdns_stop = stop.clone();
     let mdns_peers = discovery_peers.clone();
-    let mdns_last_seen = peer_last_seen.clone();
+    let mdns_dir = directory.clone();
     let mdns_data_port = config.data_service_listen_port;
     let mdns_group = config.group_identifier;
     let mdns_display_name = settings.display_name.clone();
@@ -972,7 +979,7 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
             let run_stop = mdns_stop.clone();
             anydrop::service::mdns_discovery::run(
                 mdns_peers.clone(),
-                Some(mdns_last_seen.clone()),
+                Some(mdns_dir.clone()),
                 mdns_data_port,
                 mdns_group,
                 mdns_display_name.clone(),
@@ -982,19 +989,13 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
         });
     }));
 
-    // Periodic discovery refresh.  Two pulses per cycle:
-    //   1. Broadcast — finds brand-new peers via the standard LAN scan.
-    //   2. Unicast to every peer we already know — symmetrizes discovery in
-    //      mesh / Wi-Fi-to-Ethernet topologies where broadcast / multicast
-    //      only propagates one way.  Without this, a peer reachable from us
-    //      by unicast (file send works fine) might never learn we exist
-    //      because their broadcast/multicast reaches us but ours doesn't
-    //      reach them.
+    // Supplement the core's periodic broadcast with unicast announcements
+    // on networks where discovery propagates in only one direction.
     let rebroadcast_stop = stop.clone();
     let rebroadcast_config = config.clone();
     let rebroadcast_display_name = settings.display_name.clone();
     let rebroadcast_device_id = settings.device_id.clone();
-    let rebroadcast_peers = discovery_peers.clone();
+    let rebroadcast_dir = directory.clone();
     threads.push(thread::spawn(move || {
         let mut tick: u32 = 0;
         while !rebroadcast_stop.load(Ordering::SeqCst) {
@@ -1004,24 +1005,13 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
                 continue;
             }
 
-            let _ = DiscoveryService::broadcast_discovery_request(
-                rebroadcast_config.discovery_service_client_port,
-                rebroadcast_config.discovery_service_server_port,
-                rebroadcast_config.group_identifier,
-                &rebroadcast_display_name,
-                &rebroadcast_device_id,
-            );
-
             // Snapshot the peer set so we don't hold the lock across unicasts.
-            let targets: Vec<Ipv4Addr> = rebroadcast_peers
-                .lock()
-                .ok()
-                .map(|set| {
-                    set.iter()
-                        .filter_map(|p| p.host().parse::<Ipv4Addr>().ok())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let targets: Vec<Ipv4Addr> = rebroadcast_dir
+                .list(false)
+                .into_iter()
+                .chain(rebroadcast_dir.list(true))
+                .filter_map(|e| e.peer.host().parse().ok())
+                .collect();
             // Assume peer uses the same discovery port as us — true for
             // every default-config deployment.  If users start customizing
             // ports per-device, we'd need to advertise it (e.g. mDNS TXT)
@@ -1035,6 +1025,7 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
                     rebroadcast_config.group_identifier,
                     &rebroadcast_display_name,
                     &rebroadcast_device_id,
+                    Some(&rebroadcast_dir),
                 );
             }
         }
@@ -1042,59 +1033,18 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
 
     let peer_stop = stop.clone();
     threads.push(thread::spawn(move || {
-        const PEER_TTL: Duration = Duration::from_secs(15);
         while !peer_stop.load(Ordering::SeqCst) {
-            let now = std::time::Instant::now();
-
-            // Build a deny-list of stale hosts. Peers not in the map at all
-            // (race during init / freshly added) are kept, so we never filter
-            // out a peer the discovery service just inserted.
-            let stale_hosts: std::collections::HashSet<String> = polling_last_seen
-                .try_lock()
-                .ok()
-                .map(|seen| {
-                    seen.iter()
-                        .filter(|(_, t)| now.duration_since(**t) >= PEER_TTL)
-                        .map(|(host, _)| host.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            // Prune the underlying peer set so stale entries don't linger.
-            if !stale_hosts.is_empty() {
-                if let Ok(mut peers) = discovery_peers.try_lock() {
-                    peers.retain(|p| !stale_hosts.contains(p.host()));
-                }
-                if let Ok(mut seen) = polling_last_seen.try_lock() {
-                    seen.retain(|host, _| !stale_hosts.contains(host));
+            let mut changed = false;
+            for (cross, cache) in [(false, &peer_cache), (true, &other_cache)] {
+                let next = groups::peers(polling_dir.list(cross), cross);
+                let mut current = cache.lock().unwrap();
+                if *current != next {
+                    *current = next;
+                    changed = true;
                 }
             }
-
-            if let Ok(peers) = discovery_peers.try_lock() {
-                let next = group_peers(peers.iter().cloned());
-                drop(peers);
-                // Detect change, update cache, then RELEASE the lock before
-                // emitting. emit_snapshot → backend.snapshot() calls
-                // peer_cache.try_lock(); if we still hold it here the
-                // try_lock fails and the snapshot is emitted with an empty
-                // peer list, making auto-refresh look broken.
-                let changed = {
-                    if let Ok(mut cache) = peer_cache.lock() {
-                        let differs = cache.len() != next.len()
-                            || cache.iter().zip(next.iter()).any(|(left, right)| {
-                                left.name != right.name || left.hosts != right.hosts
-                            });
-                        if differs {
-                            *cache = next;
-                        }
-                        differs
-                    } else {
-                        false
-                    }
-                }; // lock released here
-                if changed {
-                    emit_snapshot(&peer_app);
-                }
+            if changed {
+                emit_snapshot(&peer_app);
             }
             thread::sleep(Duration::from_millis(750));
         }
@@ -1104,10 +1054,15 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
     let data_service = service.clone();
     let data_app = app.clone();
     let clipboard_state = backend.clipboard.clone();
+    let text_dir = directory.clone();
+    let image_dir = directory.clone();
     threads.push(thread::spawn(move || {
         let text_app = data_app.clone();
         let text_clipboard = clipboard_state.clone();
         let text_callback = move |packet: &TextPacket, peer: Option<&Peer>| {
+            if peer.is_none() || !text_dir.open() {
+                return;
+            }
             let text = packet.text().clone();
             let mut popup_enabled = false;
             if let Some(backend) = text_app.try_state::<Backend>() {
@@ -1156,6 +1111,9 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
         let image_clipboard = clipboard_state.clone();
         let image_callback = move |packet: &anydrop::packet::data::image_packet::ImagePacket,
                                    peer: Option<&Peer>| {
+            if peer.is_none() || !image_dir.open() {
+                return;
+            }
             // Honour the user's image-sync toggle. We deliberately reuse the
             // existing receive_clipboard_enabled gate AND add a finer-grained
             // sync_image_enabled flag so users can have text sync on but
@@ -1182,6 +1140,9 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
                     return;
                 }
             };
+            if !image_dir.open() {
+                return;
+            }
             let (w, h) = img.dimensions();
             if let Err(error) = clipboard::receive_image(&image_clipboard, &img) {
                 if let Some(backend) = image_app.try_state::<Backend>() {
@@ -1274,10 +1235,18 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
     let offer_app = app.clone();
     let offer_transfers = backend.transfers.clone();
     let offer_log = backend.log_entries.clone();
+    let offer_dir = directory.clone();
     let on_offer = move |offer: TransferOffer| {
+        let Some(route) = &offer.route else {
+            return;
+        };
+        let Some(source) = offer_dir.incoming(&offer.remote_addr.ip().to_string(), route) else {
+            return;
+        };
+        let cross_group = route.cross().then_some(route.from.group);
         let backend = offer_app.state::<Backend>();
-        let _lifecycle = backend.lifecycle.lock().unwrap();
-        if backend.installing.load(Ordering::SeqCst) {
+        // Do not wait on the lifecycle mutex while the retiring runtime is joining this task.
+        if !offer_dir.open() || backend.installing.load(Ordering::SeqCst) {
             return;
         }
         add_log(
@@ -1298,6 +1267,7 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
             .unwrap_or_default();
         let key = make_transfer_key(offer.transfer_id);
         let t = Transfer {
+            cross_group,
             key: key.clone(),
             file_id: 0,
             file_name: label,
@@ -1312,7 +1282,14 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
                 .into_iter()
                 .collect(),
             local_paths: Vec::new(),
-            peer: format!("{}@{}", offer.display_name, offer.remote_addr),
+            peer: match cross_group {
+                Some(group) => format!(
+                    "频段 {group:03} · {}@{}",
+                    source.peer.host_name(),
+                    offer.remote_addr.ip()
+                ),
+                None => format!("{}@{}", offer.display_name, offer.remote_addr),
+            },
             host: offer.remote_addr.ip().to_string(),
             direction: "incoming".to_string(),
             progress: 0,
@@ -1342,12 +1319,13 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
         }
         let _ = offer_app.emit("incoming-file", t);
         #[cfg(desktop)]
-        if desktop::auto_receive_files(&offer_app) {
+        if cross_group.is_none() && desktop::auto_receive_files(&offer_app) {
             match accept_transfer_inner(
                 &offer_app,
                 &backend,
                 make_transfer_key(offer.transfer_id),
                 None,
+                false,
             ) {
                 Ok(_) => {
                     if show_popup {
@@ -1455,12 +1433,13 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
             }
         }
     };
-    match transfer::start_server(
+    match transfer::start_scoped_server(
         transfer_bind,
         display_name,
         on_offer,
         on_progress,
         on_resume_request,
+        Some(groups::access(app, directory)),
     ) {
         Ok(handle) => {
             *backend.transfer_handle.lock().unwrap() = Some(Arc::new(handle));
@@ -1483,11 +1462,26 @@ fn start_runtime(app: &AppHandle, backend: &Backend, settings: AppSettings) -> R
 }
 
 fn stop_runtime(backend: &Backend) {
-    if let Some(runtime) = backend.runtime.lock().unwrap().take() {
+    let runtime = backend.runtime.lock().unwrap().take();
+    if let Some(runtime) = runtime {
         runtime.stop();
     }
-    if let Some(handle) = backend.transfer_handle.lock().unwrap().take() {
+    backend.peers.lock().unwrap().clear();
+    backend.other_peers.lock().unwrap().clear();
+    let handle = backend.transfer_handle.lock().unwrap().take();
+    if let Some(handle) = handle {
         handle.close();
+    }
+    let mut transfers = backend.transfers.lock().unwrap();
+    transfers.retain(|_, t| t.status != 1);
+    for t in transfers
+        .values_mut()
+        .filter(|t| !is_terminal_status(t.status))
+    {
+        t.status = 6;
+        t.error = Some("服务已停止，传输中断".into());
+        t.speed_bps = 0.0;
+        t.completed_at = Some(now_ms());
     }
 }
 
@@ -1530,18 +1524,23 @@ fn refresh_peers(backend: State<'_, Backend>) -> Result<Snapshot, String> {
     // Fire-and-forget: 3 broadcasts with small spacing to reliably reach peers
     // even with UDP packet loss.
     let cfg = config.clone();
+    let dir = backend.directory()?;
     let (display_name, device_id) = {
         let s = backend.settings.lock().unwrap();
         (s.display_name.clone(), s.device_id.clone())
     };
     thread::spawn(move || {
         for _ in 0..3 {
+            if !dir.open() {
+                break;
+            }
             let _ = DiscoveryService::broadcast_discovery_request(
                 cfg.discovery_service_client_port,
                 cfg.discovery_service_server_port,
                 cfg.group_identifier,
                 &display_name,
                 &device_id,
+                Some(&dir),
             );
             thread::sleep(Duration::from_millis(120));
         }
@@ -1589,6 +1588,7 @@ fn save_settings_inner(
     let net_changed = old.discovery_port != settings.discovery_port
         || old.data_port != settings.data_port
         || old.group_identity != settings.group_identity
+        || old.cross_group_enabled != settings.cross_group_enabled
         || old.display_name != settings.display_name;
     if backend.is_running() && net_changed {
         start_runtime(&app, &backend, settings.clone())?;
@@ -1623,16 +1623,14 @@ fn send_text_to_peer(
     hosts: Vec<String>,
     text: String,
 ) -> Result<Snapshot, String> {
-    let Some(config) = backend.config() else {
-        return Err("Service is offline".to_string());
-    };
-    let Some(host) = best_reachable_host(&hosts, config.data_service_listen_port) else {
-        return Err("No reachable address for peer".to_string());
-    };
+    let directory = backend.directory()?;
+    let (entry, route) = directory.target(&hosts, None)?;
+    let host = entry.peer.host();
     let packet = TextPacket::new(text).map_err(|err| format!("{err}"))?;
-    DataService::send_once_with_retry(
-        &Peer::new(&host, config.data_service_listen_port, None),
-        config.data_service_listen_port,
+    DataService::send_scoped(
+        &directory,
+        &route,
+        &entry.peer,
         MagicNumbers::Text,
         &packet.serialize(),
         Duration::from_millis(CONNECTION_TIMEOUT_MILLIS),
@@ -1645,12 +1643,18 @@ fn send_text_to_peer(
 
 #[tauri::command]
 fn send_paths(
+    window: tauri::WebviewWindow,
+    selected: Identity,
+    cross: bool,
     app: AppHandle,
     backend: State<'_, Backend>,
     hosts: Vec<String>,
     paths: Vec<String>,
 ) -> Result<Snapshot, String> {
-    send_paths_inner(&app, &backend, hosts, paths).map(|(snapshot, _)| snapshot)
+    if window.label() != "main" {
+        return Err("请从主窗口发送".into());
+    }
+    send_files(&app, &backend, hosts, paths, Some((selected, cross))).map(|(snapshot, _)| snapshot)
 }
 
 fn send_paths_inner(
@@ -1658,6 +1662,16 @@ fn send_paths_inner(
     backend: &Backend,
     hosts: Vec<String>,
     paths: Vec<String>,
+) -> Result<(Snapshot, String), String> {
+    send_files(app, backend, hosts, paths, None)
+}
+
+fn send_files(
+    app: &AppHandle,
+    backend: &Backend,
+    hosts: Vec<String>,
+    paths: Vec<String>,
+    selected: Option<(Identity, bool)>,
 ) -> Result<(Snapshot, String), String> {
     if paths.is_empty() {
         return Err("没有选择文件".into());
@@ -1675,29 +1689,30 @@ fn send_paths_inner(
         .unwrap()
         .clone()
         .ok_or_else(|| "transfer server not running".to_string())?;
-    let cfg = backend
-        .config()
-        .ok_or_else(|| "Service is offline".to_string())?;
-    let port = cfg.data_service_listen_port;
-    if hosts.is_empty() {
-        return Err("no host".to_string());
+    let directory = backend.directory()?;
+    let explicit_other = selected
+        .as_ref()
+        .and_then(|(id, cross)| cross.then_some(id));
+    let (entry, route) = directory.target(&hosts, explicit_other)?;
+    if selected.as_ref().is_some_and(|(id, _)| id != &route.to) {
+        return Err("目标已变化，请重新选择设备".into());
     }
-    let candidates = parse_ipv4_list(&hosts);
-    let target =
-        anydrop::util::network::pick_best_peer(&candidates, port, Duration::from_millis(500))
-            .ok_or_else(|| "no resolvable host".to_string())?;
+    let target: SocketAddr = format!("{}:{}", entry.peer.host(), entry.peer.port())
+        .parse()
+        .map_err(|_| "无效地址")?;
+    let cross_group = route.cross().then_some(route.to.group);
     let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
     backend.log(format!(
         "send: target={} (from {} candidate(s)) paths={}",
         target,
-        candidates.len(),
+        hosts.len(),
         path_bufs.len()
     ));
     // Kick off the send and grab the assigned transfer_id so we can
     // pre-populate the Transfer row with a source-folder path. Without this,
     // the sender's transfer never has localPath set and the "open folder"
     // button (which keys off localPath being non-empty) never appears.
-    let transfer_id = handle.send_paths(target, path_bufs.clone());
+    let transfer_id = handle.send_scoped(target, path_bufs.clone(), route)?;
 
     // local_path = the directory housing the first source path. For folder
     // sends that's the chosen folder itself; for file sends that's the
@@ -1733,30 +1748,33 @@ fn send_paths_inner(
         // Insert a placeholder so the row's `local_path` is set well before
         // the first apply_progress fires (which preserves it via the
         // or_insert_with → existing branch).
-        map.entry(key.clone()).or_insert_with(|| Transfer {
-            key,
-            file_id: 0,
-            file_name: String::new(), // overwritten by the client's summary event
-            remote_path: format!("transfer_id:{}", transfer_id),
-            local_path: source_dir,
-            entries: Vec::new(),
-            local_paths: Vec::new(),
-            peer: target.to_string(),
-            host: target.ip().to_string(),
-            direction: "outgoing".to_string(),
-            progress: 0,
-            total: 0,
-            status: 10, // awaiting peer accept/reject (no bytes yet)
-            error: None,
-            speed_bps: 0.0,
-            speed_last_at: None,
-            speed_last_bytes: 0,
-            top_level,
-            reveal_path,
-            created_at: now_ms(),
-            started_at: None,
-            completed_at: None,
-        });
+        map.entry(key.clone())
+            .and_modify(|t| t.cross_group = cross_group)
+            .or_insert_with(|| Transfer {
+                cross_group,
+                key,
+                file_id: 0,
+                file_name: String::new(), // overwritten by the client's summary event
+                remote_path: format!("transfer_id:{}", transfer_id),
+                local_path: source_dir,
+                entries: Vec::new(),
+                local_paths: Vec::new(),
+                peer: target.to_string(),
+                host: target.ip().to_string(),
+                direction: "outgoing".to_string(),
+                progress: 0,
+                total: 0,
+                status: 10, // awaiting peer accept/reject (no bytes yet)
+                error: None,
+                speed_bps: 0.0,
+                speed_last_at: None,
+                speed_last_bytes: 0,
+                top_level,
+                reveal_path,
+                created_at: now_ms(),
+                started_at: None,
+                completed_at: None,
+            });
     }
 
     backend.persist_transfers();
@@ -1772,12 +1790,16 @@ fn parse_transfer_key(key: &str) -> Result<u64, String> {
 
 #[tauri::command]
 fn accept_transfer(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     backend: State<'_, Backend>,
     transfer_key: String,
     save_dir: Option<String>,
 ) -> Result<Snapshot, String> {
-    accept_transfer_inner(&app, &backend, transfer_key, save_dir)
+    if window.label() != RECEIVE_WINDOW_LABEL {
+        return Err("请在接收窗口确认".into());
+    }
+    accept_transfer_inner(&app, &backend, transfer_key, save_dir, true)
 }
 
 fn accept_transfer_inner(
@@ -1785,6 +1807,7 @@ fn accept_transfer_inner(
     backend: &Backend,
     transfer_key: String,
     save_dir: Option<String>,
+    interactive: bool,
 ) -> Result<Snapshot, String> {
     let transfer_id = parse_transfer_key(&transfer_key)?;
     let handle = backend
@@ -1798,9 +1821,11 @@ fn accept_transfer_inner(
         .lock()
         .unwrap()
         .get(&transfer_key)
-        .is_some_and(|t| t.status == 1 && t.direction == "incoming")
+        .is_some_and(|t| {
+            t.status == 1 && t.direction == "incoming" && (interactive || t.cross_group.is_none())
+        })
     {
-        return Err("此文件请求已处理".into());
+        return Err("此文件请求已处理或需要手动确认".into());
     }
     // Per-transfer override wins; otherwise the configured default; otherwise
     // the hard fallback. Never an empty path.
@@ -1821,8 +1846,10 @@ fn accept_transfer_inner(
         "accept: id={transfer_id} save_root={}",
         save_root.display()
     ));
-    if let Some(t) = backend.transfers.lock().unwrap().get_mut(&transfer_key) {
-        if t.status != 1 {
+    {
+        let mut transfers = backend.transfers.lock().unwrap();
+        let t = transfers.get_mut(&transfer_key).ok_or("此文件请求已失效")?;
+        if t.status != 1 || t.direction != "incoming" || (!interactive && t.cross_group.is_some()) {
             return Err("此文件请求已处理".into());
         }
         t.status = 4;
@@ -1844,7 +1871,12 @@ fn accept_transfer_inner(
             t.local_paths.push(t.reveal_path.clone());
         }
     }
-    handle.respond(transfer_id, Decision::Accept { save_root });
+    let decision = Decision::Accept { save_root };
+    if interactive {
+        handle.respond_manually(transfer_id, decision);
+    } else {
+        handle.respond(transfer_id, decision);
+    }
     backend.persist_transfers();
     emit_snapshot(&app);
     Ok(backend.snapshot())
@@ -1960,14 +1992,20 @@ fn resume_transfer(
         // Receiver side: we can't reconnect (the sender is the QUIC client).
         // Signal the sender to resume; it reconnects and continues from the
         // offsets we still hold.
-        let port = backend
-            .config()
-            .map(|c| c.data_service_listen_port)
-            .unwrap_or(DEFAULT_DATA_PORT);
+
         let host = transfer
             .as_ref()
             .map(|t| t.host.clone())
             .unwrap_or_default();
+        let port = backend
+            .directory()?
+            .find(
+                &host,
+                transfer.as_ref().is_some_and(|t| t.cross_group.is_some()),
+            )
+            .ok_or("设备已离线或切换频段")?
+            .peer
+            .port();
         match host.parse::<Ipv4Addr>() {
             Ok(ip) => {
                 handle.request_remote_resume(SocketAddr::new(ip.into(), port), transfer_id);
@@ -2726,6 +2764,7 @@ pub fn run() {
             receipts::acknowledge_clipboard_receipts,
             receipts::acknowledge_receive_view,
             send_text_to_peer,
+            groups::send_group_text,
             accept_transfer,
             reject_transfer,
             dismiss_transfer,

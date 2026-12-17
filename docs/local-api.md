@@ -142,3 +142,7 @@ node scripts/local-api-check.mjs
 ```
 
 It uses temporary configuration and ports, disables clipboard synchronization and file-menu registration, and writes reports under `test-results/local-api/`.
+
+### Group boundaries
+
+Send operations accept current same-group addresses only. Cross-group requests originate in the main window. Each incoming cross-group offer needs a decision in the receive UI, even if automatic file reception is enabled. HTTP and MCP cannot accept these offers.

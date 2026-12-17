@@ -69,6 +69,7 @@ try {
     receiveClipboardEnabled: false,
     sendOnlyOnDoubleCopy: false,
     groupIdentity: 3947801231,
+    crossGroupEnabled: true,
     discoveryPort,
     dataPort,
     displayName: `API verification ${randomUUID()}`,
@@ -85,7 +86,7 @@ try {
     JSON.stringify({ clipboardShortcut: '', autoReceiveFiles: false, fileContextMenuEnabled: false })
   )
   app = spawn(appBinary, ['--autostart'], {
-    env: { ...process.env, ANYDROP_TEST_CONFIG_DIR: root, ANYDROP_TEST_API_PORT: String(apiPort) },
+    env: { ...process.env, ANYDROP_TEST_CONFIG_DIR: root, ANYDROP_TEST_LOOPBACK: '1', ANYDROP_TEST_API_PORT: String(apiPort) },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   app.stdout.on('data', (chunk) => (log += chunk.toString()))
@@ -138,7 +139,7 @@ try {
     ...inventory.operations.map((tool) => tool.name).filter((name) => !httpOnly.has(name)),
     'operate_transfer',
   ])
-  assert.equal(tools.tools.length, 29)
+  assert(!tools.tools.some((tool) => tool.name === 'send_group_text'))
   const nativeSnapshot = await mcp('tools/call', { name: 'get_snapshot', arguments: {} })
   assert.equal(nativeSnapshot.structuredContent.result.settings.displayName, settings.displayName)
   const ipv6 = await (await fetch(`http://[::1]:${apiPort}/api`)).json()
@@ -174,7 +175,7 @@ try {
     assert.equal(result.isError, false, JSON.stringify(result))
     return result.structuredContent.result
   })
-  sender = spawn(fileProbe, [String(dataPort), file, folder], { stdio: ['ignore', 'pipe', 'pipe'] })
+  sender = spawn(fileProbe, [String(dataPort), String(discoveryPort), String(settings.groupIdentity), file, folder], { stdio: ['ignore', 'pipe', 'pipe'] })
   sender.stdout.on('data', (chunk) => (senderLog += chunk.toString()))
   sender.stderr.on('data', (chunk) => (senderLog += chunk.toString()))
   const offered = await call('wait_for_file', { stage: 'offered', after: cursor, timeoutMs: 10000 }, 12000)
@@ -221,6 +222,23 @@ try {
   assert.equal((await call('get_snapshot')).transfers.length, 0)
   checks.push('Merged MCP transfer acceptance and dismissal with the existing HTTP API retained')
   assert.equal((await call('clear_transfers')).transfers.length, 0)
+  await call('set_auto_receive_files', { enabled: true })
+  const crossCursor = await call('get_event_cursor')
+  sender = spawn(fileProbe, [String(dataPort), String(discoveryPort), '8', file, 'pending'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  sender.stdout.on('data', (chunk) => (senderLog += chunk.toString()))
+  sender.stderr.on('data', (chunk) => (senderLog += chunk.toString()))
+  const cross = await call('wait_for_file', { stage: 'offered', after: crossCursor.cursor, timeoutMs: 6000 }, 8000)
+  assert(!cross.timedOut, senderLog)
+  const transferKey = cross.event.data.transferKey
+  await delay(300)
+  const pending = (await call('get_snapshot')).transfers.find((item) => item.key === transferKey)
+  assert.equal(pending.crossGroup, 8)
+  assert.equal(pending.status, 1)
+  const blocked = await mcp('tools/call', { name: 'operate_transfer', arguments: { action: 'accept', transferKey } })
+  assert.equal(blocked.isError, true)
+  await call('reject_transfer', { transferKey })
+  await eventually(() => sender.exitCode === 0, 'Cross-group test sender did not finish')
+  checks.push('Cross-group file stays pending with auto-receive enabled and cannot be accepted via MCP')
   await call('stop_service', {}, 15000)
   assert.equal((await call('get_snapshot')).running, false)
   await call('start_service')

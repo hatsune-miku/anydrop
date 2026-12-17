@@ -8,6 +8,7 @@ export type SettingsModel = {
   receiveClipboardEnabled: boolean
   sendOnlyOnDoubleCopy: boolean
   groupIdentity: number
+  crossGroupEnabled: boolean
   discoveryPort: number
   dataPort: number
   displayName: string
@@ -31,7 +32,10 @@ export type AppearanceSettings = Pick<
   'darkMode' | 'appearanceTheme' | 'appearanceConfig' | 'appearanceDensity'
 >
 
+export type Identity = { device: string; group: number; session: string }
+
 export type PeerGroup = {
+  identity?: Identity | null
   label: string
   name: string
   hosts: string[]
@@ -40,6 +44,7 @@ export type PeerGroup = {
 }
 
 export type Transfer = {
+  crossGroup?: number | null
   key: string
   fileId: number
   fileName: string
@@ -69,6 +74,7 @@ export type Snapshot = {
   running: boolean
   settings: SettingsModel
   peers: PeerGroup[]
+  otherPeers?: PeerGroup[]
   transfers: Transfer[]
   lastClipboardText: string
   lastReceivedText: string
@@ -81,6 +87,7 @@ export const fallbackSettings: SettingsModel = {
   receiveClipboardEnabled: true,
   sendOnlyOnDoubleCopy: false,
   groupIdentity: 0,
+  crossGroupEnabled: false,
   discoveryPort: 9818,
   dataPort: 9819,
   displayName: '',

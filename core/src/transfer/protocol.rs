@@ -60,8 +60,17 @@ pub struct Hello {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum ClientIntro {
+    Check {
+        route: crate::service::directory::Route,
+    },
+    Text {
+        route: crate::service::directory::Route,
+        size: usize,
+    },
     Hello(Hello),
-    Resume { transfer_id: u64 },
+    Resume {
+        transfer_id: u64,
+    },
 }
 
 /// Server's response.

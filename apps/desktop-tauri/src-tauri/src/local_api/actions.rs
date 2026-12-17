@@ -425,11 +425,12 @@ fn call_sync(app: AppHandle, operation: Operation) -> Result<Value, ApiError> {
             if let Some(path) = &args.save_dir {
                 absolute(path)?;
             }
-            value(crate::accept_transfer(
-                app.clone(),
-                backend,
+            value(crate::accept_transfer_inner(
+                &app,
+                &backend,
                 args.transfer_key,
                 args.save_dir,
+                false,
             )?)
         }
         Operation::Reject(args) => {

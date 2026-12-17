@@ -8,6 +8,7 @@ import {
   Clipboard,
   Eye,
   FolderOpen,
+  MessageSquare,
   Minus,
   Pause,
   Pencil,
@@ -130,12 +131,20 @@ function baseName(path: string): string {
 
 /** A pending send awaiting user confirmation in the send-confirm dialog. */
 type PendingSend = {
-  hosts: string[]
-  peerLabel: string
+  peer: PeerGroup
   paths: string[]
 }
 
+function peerLabel(peer: PeerGroup) {
+  const name = peer.remark ?? peer.label
+  return peer.identity ? name + ' · 频段 ' + String(peer.identity.group).padStart(3, '0') : name
+}
+
 function App() {
+  const [expanded, setExpanded] = useState(false)
+  const [composer, setComposer] = useState<PeerGroup | null>(null)
+  const [text, setText] = useState('')
+  const [waiting, setWaiting] = useState(false)
   const [snapshot, setSnapshot] = useState<Snapshot>(emptySnapshot)
   const [selectedPeerName, setSelectedPeerName] = useState('')
   const [settingsDraft, setSettingsDraft] = useState<SettingsModel>(fallbackSettings)
@@ -248,22 +257,24 @@ function App() {
     }
   }, [])
 
+  const visiblePeers = useMemo(
+    () =>
+      expanded && snapshot.settings.crossGroupEnabled
+        ? [...snapshot.peers, ...(snapshot.otherPeers ?? [])]
+        : snapshot.peers,
+    [expanded, snapshot.peers, snapshot.otherPeers, snapshot.settings.crossGroupEnabled]
+  )
+  // Only local peers can be selected automatically.
   useEffect(() => {
-    // Peer-selection reconciliation only — settings draft is intentionally
-    // left alone here (see snapshot listener above for rationale).
-    if (!selectedPeerName && snapshot.peers.length > 0) {
-      setSelectedPeerName(snapshot.peers[0].name)
-    }
-    if (selectedPeerName && !snapshot.peers.some((peer) => peer.name === selectedPeerName)) {
+    if (!visiblePeers.some((peer) => peer.name === selectedPeerName)) {
       setSelectedPeerName(snapshot.peers[0]?.name ?? '')
     }
-  }, [selectedPeerName, snapshot])
+  }, [selectedPeerName, visiblePeers, snapshot.peers])
 
-  const selectedPeer = useMemo(
-    () => snapshot.peers.find((peer) => peer.name === selectedPeerName),
-    [selectedPeerName, snapshot.peers]
-  )
-  selectedPeerRef.current = selectedPeer
+  const selectedPeer = visiblePeers.find((peer) => peer.name === selectedPeerName)
+  const otherGroup = selectedPeer?.name.startsWith('other:')
+  const textTooLong = new TextEncoder().encode(text).length > 65536
+  selectedPeerRef.current = composer || pendingSend ? undefined : selectedPeer
 
   // Drag-and-drop upload: dropping file(s)/folder(s) onto the window stages
   // them in the send-confirm dialog (same path as the pick buttons; the backend
@@ -282,11 +293,11 @@ function App() {
         const paths = payload.paths ?? []
         if (paths.length === 0) return
         const peer = selectedPeerRef.current
-        if (!peer) {
+        if (!peer || peer.identity === null) {
           setNotice('请先在左侧选择一个设备，再拖入文件')
           return
         }
-        setPendingSend({ hosts: peer.hosts, peerLabel: peer.remark ?? peer.label, paths })
+        setPendingSend({ peer, paths })
       }
     })
     return () => {
@@ -372,6 +383,7 @@ function App() {
       | 'receiveClipboardEnabled'
       | 'sendOnlyOnDoubleCopy'
       | 'syncImageEnabled'
+      | 'crossGroupEnabled'
       | 'clipboardPopupEnabled'
       | 'suppressPopupInGame'
       | 'darkMode',
@@ -394,8 +406,7 @@ function App() {
       return
     }
     setPendingSend({
-      hosts: selectedPeer.hosts,
-      peerLabel: selectedPeer.remark ?? selectedPeer.label,
+      peer: selectedPeer,
       paths,
     })
   }
@@ -404,9 +415,31 @@ function App() {
     if (!pendingSend) {
       return
     }
-    const { hosts, paths } = pendingSend
+    const { peer, paths } = pendingSend
     setPendingSend(null)
-    await runCommand<Snapshot>('send_paths', { hosts, paths })
+    await runCommand<Snapshot>('send_paths', {
+      hosts: peer.hosts,
+      paths,
+      selected: peer.identity,
+      cross: peer.name.startsWith('other:'),
+    })
+  }
+
+  async function sendText() {
+    if (!composer?.identity || waiting || !text.trim()) return
+    const peer = composer
+    setWaiting(true)
+    setComposer(null)
+    setText('')
+    setNotice('等待 ' + peerLabel(peer) + ' 接收文本')
+    try {
+      await invoke('send_group_text', { hosts: peer.hosts, selected: peer.identity, text })
+      setNotice(peerLabel(peer) + ' 已接收文本')
+    } catch (error) {
+      setNotice(String(error))
+    } finally {
+      setWaiting(false)
+    }
   }
 
   async function setDefaultSaveDir() {
@@ -534,6 +567,52 @@ function App() {
           </div>
         ) : null}
 
+        {composer ? (
+          <section className="dialog-backdrop" role="dialog" aria-label="发送文本" aria-modal="true">
+            <div className="dialog">
+              <div className="section-heading">
+                <span>发送到 {peerLabel(composer)}</span>
+              </div>
+              <div className="dialog-list">
+                <textarea
+                  className="group-text"
+                  aria-label="文本内容"
+                  autoFocus
+                  value={text}
+                  placeholder="输入或粘贴文本"
+                  onChange={(event) => setText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      setComposer(null)
+                      setText('')
+                    }
+                  }}
+                />
+              </div>
+              <div className="card-footer">
+                {textTooLong ? <small>文本超过 64 KB</small> : null}
+                <Button
+                  type="button"
+                  onClick={() => {
+                    setComposer(null)
+                    setText('')
+                  }}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={waiting || !text.trim() || textTooLong}
+                  onClick={() => void sendText()}
+                >
+                  确认发送
+                </Button>
+              </div>
+            </div>
+          </section>
+        ) : null}
+
         {pendingSend ? (
           <section className="dialog-backdrop" aria-live="polite">
             <div className="dialog">
@@ -544,7 +623,7 @@ function App() {
               <div className="dialog-list">
                 <article className="request-row">
                   <div className="row-main">
-                    <strong>发送到 {pendingSend.peerLabel}</strong>
+                    <strong>发送到 {peerLabel(pendingSend.peer)}</strong>
                     <span>共 {pendingSend.paths.length} 个项目</span>
                   </div>
                 </article>
@@ -610,6 +689,11 @@ function App() {
                   </Button>
                 </div>
                 <div className="device-list">
+                  {snapshot.settings.crossGroupEnabled ? (
+                    <span className="group-heading">
+                      本频段 · {String(snapshot.settings.groupIdentity).padStart(3, '0')}
+                    </span>
+                  ) : null}
                   {snapshot.peers.length === 0 ? (
                     <p className="empty">暂无设备。开启服务后会自动发现同一网络中运行 AnyDrop 的设备。</p>
                   ) : (
@@ -638,7 +722,7 @@ function App() {
                           ) : (
                             <strong>{peer.remark ?? peer.label}</strong>
                           )}
-                          <small>{peer.hosts.join(' / ')}</small>
+                          <small>{peer.identity === null ? '需要升级对方的 AnyDrop' : peer.hosts.join(' / ')}</small>
                         </span>
                         <Button
                           variant="ghost"
@@ -656,6 +740,40 @@ function App() {
                       </div>
                     ))
                   )}
+                  {snapshot.settings.crossGroupEnabled ? (
+                    <>
+                      <Button
+                        className="group-toggle"
+                        variant="ghost"
+                        aria-expanded={expanded}
+                        onClick={() => setExpanded(!expanded)}
+                      >
+                        其他频段 · {snapshot.otherPeers?.length ?? 0}
+                        {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                      </Button>
+                      {expanded && !snapshot.otherPeers?.length ? (
+                        <p className="empty">暂无开启跨频段收发的设备</p>
+                      ) : null}
+                      {expanded
+                        ? snapshot.otherPeers?.map((peer) => (
+                            <button
+                              type="button"
+                              key={peer.name}
+                              className={peer.name === selectedPeerName ? 'device-row selected' : 'device-row'}
+                              aria-pressed={peer.name === selectedPeerName}
+                              onClick={() => setSelectedPeerName(peer.name)}
+                            >
+                              <Share2 size={14} />
+                              <span className="row-main">
+                                <strong>{peer.label}</strong>
+                                <small>{peer.hosts.join(' / ')}</small>
+                              </span>
+                              <span className="group-number">{String(peer.identity?.group).padStart(3, '0')}</span>
+                            </button>
+                          ))
+                        : null}
+                    </>
+                  ) : null}
                 </div>
               </Card>
             </Surface>
@@ -668,7 +786,9 @@ function App() {
                       <Share2 size={18} />
                     </div>
                     <div className="row-main">
-                      <strong>{selectedPeer?.label ?? '选择左侧设备'}</strong>
+                      <strong>
+                        {selectedPeer ? (otherGroup ? peerLabel(selectedPeer) : selectedPeer.label) : '选择左侧设备'}
+                      </strong>
                       <span>{selectedPeerHosts}</span>
                     </div>
                   </div>
@@ -677,7 +797,7 @@ function App() {
                       variant="primary"
                       className="button"
                       type="button"
-                      disabled={!selectedPeer || busy}
+                      disabled={!selectedPeer || selectedPeer.identity === null || busy}
                       onClick={() => void stageSend(false)}
                     >
                       <Upload size={16} />
@@ -686,21 +806,34 @@ function App() {
                     <Button
                       className="button"
                       type="button"
-                      disabled={!selectedPeer || busy}
+                      disabled={!selectedPeer || selectedPeer.identity === null || busy}
                       onClick={() => void stageSend(true)}
                     >
                       <FolderOpen size={16} />
                       选择文件夹
                     </Button>
-                    <Button
-                      className="button hotkey-host"
-                      type="button"
-                      disabled={!snapshot.running || busy}
-                      onClick={() => void runCommand<Snapshot>('send_clipboard_now')}
-                    >
-                      <Clipboard size={16} />
-                      发送剪贴板
-                    </Button>
+                    {otherGroup && selectedPeer ? (
+                      <Button
+                        className="button"
+                        type="button"
+                        disabled={busy || waiting}
+                        onClick={() => setComposer(selectedPeer)}
+                      >
+                        <MessageSquare size={16} />
+                        发送文本
+                      </Button>
+                    ) : (
+                      <Button
+                        className="button hotkey-host"
+                        type="button"
+                        disabled={!snapshot.running || busy}
+                        title="群发给本频段所有兼容设备"
+                        onClick={() => void runCommand<Snapshot>('send_clipboard_now')}
+                      >
+                        <Clipboard size={16} />
+                        群发剪贴板
+                      </Button>
+                    )}
                   </div>
                 </Card>
               </Surface>
@@ -745,6 +878,9 @@ function App() {
                             <strong>{transfer.fileName}</strong>
                             <span>
                               {transfer.direction === 'incoming' ? '接收' : '发送'} · {transferStatus(transfer.status)}
+                              {transfer.crossGroup != null
+                                ? ' · 频段 ' + String(transfer.crossGroup).padStart(3, '0')
+                                : ''}
                               {/* Transferred-bytes counter only while active (in-progress /
                                 paused); otherwise just the total size. */}
                               {transfer.status === 4 || transfer.status === 9
@@ -1014,6 +1150,14 @@ function App() {
                   >
                     全屏游戏时不弹窗
                     <Hint text="包含无边框全屏、独占全屏" />
+                  </CheckBox>
+                  <CheckBox
+                    className="toggle-row"
+                    checked={!!snapshot.settings.crossGroupEnabled}
+                    onChange={(event) => void setBoolSetting('crossGroupEnabled', event.target.checked)}
+                  >
+                    允许跨频段收发
+                    <Hint text="双方开启后互相可见。文件和文本需逐次确认，不同步剪贴板。" />
                   </CheckBox>
                   <label className="field">
                     <span>默认保存目录</span>

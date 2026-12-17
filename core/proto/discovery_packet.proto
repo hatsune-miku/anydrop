@@ -12,4 +12,8 @@ message DiscoveryPacket {
   // with peers that predate this field. Used to group a device's multiple
   // addresses / hostnames as one peer, and as the local-remark key.
   optional string device_id = 6;
+  // A fresh public session per service start. Missing = legacy transport.
+  optional string session = 7;
+  optional uint32 data_port = 8;
+  optional bool cross_group = 9;
 }

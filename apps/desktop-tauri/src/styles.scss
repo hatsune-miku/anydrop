@@ -339,6 +339,40 @@ textarea {
 }
 
 // ── Device list ────────────────────────────────────────────────────────────
+.group-heading,
+.group-number {
+  color: var(--ink-soft);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+}
+
+.group-heading {
+  padding: 4px 9px;
+}
+
+.group-toggle {
+  justify-content: space-between;
+  margin-top: 6px;
+}
+
+.group-text {
+  min-height: 142px;
+  max-height: 42vh;
+  resize: vertical;
+  margin: 0 6px;
+  padding: 10px;
+  background: var(--panel-strong);
+  border-radius: 9px;
+  box-shadow: var(--inset-hairline);
+  font: inherit;
+  font-size: var(--fs-body);
+  color: var(--ink);
+  line-height: 1.6;
+  &:focus {
+    outline: 2px solid var(--rose);
+  }
+}
+
 .device-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

@@ -68,4 +68,4 @@ Windows 11 新式右键菜单暂时停用：不构建、签名或分发 MSIX 身
 - `cargo run -p anydrop-desktop-tauri --example receive_activation_probe` 在真实 macOS 桌面检查非激活标记、保留 Tao / KVO 类、连续 30 次显示和隐藏不激活应用或显示主窗口，以及应用已在前台时保留主窗口焦点。不启动局域网服务、不改系统设置；该探针不模拟物理鼠标点击。
 - Windows RC 发布前运行原生 COM 测试与 `tests/windows-shell-registration.ps1`，验证无 MSIX 时启动注册、重新注册、重复注册、中文菜单与注销均成功。
 - Windows Rust 回归测试在清空父、子进程 `PATH` 的独立进程中复现旧启动方式的 `program not found`，验证新入口成功；另覆盖工作目录 / `PATH` 中存在同名假程序。注册脚本测试也清空 `PATH`，验证普通注册、修复与注销完整通过。
-- 原生集成探针 `cargo run -p anydrop --example desktop_file_probe -- PORT FILE [pending]` 仅连接 loopback。在 debug 构建中可用 `ANYDROP_TEST_CONFIG_DIR` 指定独立设置目录；该模式不修改系统右键菜单。原生透明窗口仍需在各目标系统实测，浏览器截图不能替代原生合成器验证。
+- 原生集成探针 `cargo run -p anydrop --example desktop_file_probe -- PORT DISCOVERY_PORT GROUP FILE [pending]` 仅连接 loopback。在 debug 构建中使用 `ANYDROP_TEST_CONFIG_DIR` 指定独立设置目录，并设置 `ANYDROP_TEST_LOOPBACK=1` 开启本机探针发现；该模式不修改系统右键菜单。原生透明窗口仍需在各目标系统实测，浏览器截图不能替代原生合成器验证。

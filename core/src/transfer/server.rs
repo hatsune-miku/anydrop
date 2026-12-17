@@ -18,10 +18,12 @@ use super::protocol::{
 };
 use super::walk::sanitize_rel;
 use super::{
-    Decision, Direction, OnOffer, OnProgress, OnResumeRequest, PendingOffers, ProgressUpdate,
-    TransferOffer, TransferStatus,
+    Decision, Direction, OnOffer, OnProgress, PendingOffers, ProgressUpdate, TransferOffer,
+    TransferStatus,
 };
 
+use crate::service::directory::Route;
+type OnResumeRequest = Arc<dyn Fn(u64, Option<Route>) + Send + Sync>;
 const PROGRESS_INTERVAL_MS: u128 = 200;
 const PROGRESS_BYTES: u64 = 1 << 20; // 1 MiB
 /// Inactivity window after which a stalled in-memory transfer is forgotten.
@@ -31,6 +33,7 @@ const ACTIVE_TRANSFER_TTL: Duration = Duration::from_secs(300);
 /// the disconnection between Hello+ack and the data streams, so a sender that
 /// reconnects with the same `transfer_id` can pick up where it left off.
 pub(crate) struct ActiveTransfer {
+    route: Option<Route>,
     pub save_root: PathBuf,
     pub items: Arc<Vec<Item>>,
     pub item_bytes: Arc<Vec<AtomicU64>>,
@@ -230,15 +233,48 @@ async fn handle_connection(
     // First control message is either a send offer (Hello) or a resume request
     // (Resume). A resume request is a RECEIVER asking US (the sender of that
     // transfer) to reconnect and resume; we forward it to the host and close.
-    let intro: ClientIntro = read_msg(&mut ctrl_recv).await?;
+    let host = remote_addr.ip().to_string();
+    let first: ClientIntro = read_msg(&mut ctrl_recv).await?;
+    let (route, intro) = match (&pending.access, first) {
+        (Some(access), ClientIntro::Text { route, size }) => {
+            return super::scope::receive_text(
+                access,
+                &host,
+                &route,
+                size,
+                &mut ctrl_send,
+                &mut ctrl_recv,
+            )
+            .await;
+        }
+        (Some(access), ClientIntro::Check { route }) => {
+            let ready = access.directory.incoming(&host, &route).is_some();
+            write_msg(&mut ctrl_send, &ready).await?;
+            if !ready {
+                let _ = ctrl_send.finish();
+                let _ = tokio::time::timeout(Duration::from_secs(2), ctrl_send.stopped()).await;
+                return Ok(());
+            }
+            let intro = tokio::time::timeout(Duration::from_secs(10), read_msg(&mut ctrl_recv))
+                .await
+                .map_err(|_| "offer timeout")??;
+            if access.directory.incoming(&host, &route).is_none() {
+                return Err("stale route".into());
+            }
+            (Some(route), intro)
+        }
+        (None, intro) => (None, intro),
+        _ => return Err("missing group negotiation".into()),
+    };
     let hello = match intro {
         ClientIntro::Hello(h) => h,
+        ClientIntro::Check { .. } | ClientIntro::Text { .. } => return Err("invalid intro".into()),
         ClientIntro::Resume { transfer_id } => {
             info!(
                 "transfer: resume request for transfer_id={} from {}",
                 transfer_id, remote_addr
             );
-            on_resume_request(transfer_id);
+            on_resume_request(transfer_id, route);
             // Acknowledge by finishing our half and closing cleanly so the
             // requester's connection completes without a reset.
             let _ = ctrl_send.finish();
@@ -252,7 +288,13 @@ async fn handle_connection(
     // Resume path: if we already have state for this transfer_id and the
     // items match, ACK immediately without re-prompting the user.
     let existing = active.lock().unwrap().get(&transfer_id).cloned();
-    let entry = if let Some(prev) = existing.filter(|p| items_match(&p.items, &hello.items)) {
+    if existing
+        .as_ref()
+        .is_some_and(|p| p.route != route || !items_match(&p.items, &hello.items))
+    {
+        return Err("transfer identity changed".into());
+    }
+    let entry = if let Some(prev) = existing {
         info!(
             "transfer: resuming transfer_id={} from {}",
             transfer_id, remote_addr
@@ -281,6 +323,7 @@ async fn handle_connection(
     } else {
         let new_entry = match negotiate_new_offer(
             &hello,
+            route,
             remote_addr,
             &pending,
             &on_offer,
@@ -541,11 +584,7 @@ async fn handle_connection(
         let reason = if task_errors.len() == 1 {
             task_errors[0].clone()
         } else {
-            format!(
-                "{} (and {} more)",
-                task_errors[0],
-                task_errors.len() - 1
-            )
+            format!("{} (and {} more)", task_errors[0], task_errors.len() - 1)
         };
         warn!(
             "transfer: aborting transfer_id={} due to {} error(s); first: {}",
@@ -658,14 +697,21 @@ async fn await_client_finish_then_close(
 /// and (on accept) build a fresh `ActiveTransfer` entry.
 async fn negotiate_new_offer(
     hello: &Hello,
+    route: Option<Route>,
     remote_addr: std::net::SocketAddr,
     pending: &Arc<PendingOffers>,
     on_offer: &OnOffer,
     on_progress: &OnProgress,
     ctrl_send: &mut quinn::SendStream,
 ) -> Result<Option<Arc<ActiveTransfer>>, String> {
-    let total_size: u64 = hello.items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
+    let total_size: u64 = hello
+        .items
+        .iter()
+        .filter(|i| !i.is_dir)
+        .map(|i| i.size)
+        .sum();
     let offer = TransferOffer {
+        route: route.clone(),
         transfer_id: hello.transfer_id,
         remote_addr,
         display_name: hello.display_name.clone(),
@@ -674,7 +720,19 @@ async fn negotiate_new_offer(
     };
 
     let (tx, rx) = oneshot::channel::<Decision>();
-    pending.map.lock().unwrap().insert(hello.transfer_id, tx);
+    {
+        let mut waiting = pending.map.lock().unwrap();
+        if waiting.len() >= 32 || waiting.contains_key(&hello.transfer_id) {
+            return Err("duplicate or busy".into());
+        }
+        waiting.insert(
+            hello.transfer_id,
+            super::PendingDecision {
+                manual_only: route.as_ref().is_some_and(Route::cross),
+                answer: tx,
+            },
+        );
+    }
     on_offer(offer);
     on_progress(ProgressUpdate {
         transfer_id: hello.transfer_id,
@@ -701,6 +759,22 @@ async fn negotiate_new_offer(
         }
     };
 
+    let decision = if pending
+        .access
+        .as_ref()
+        .zip(route.as_ref())
+        .is_some_and(|(access, r)| {
+            access
+                .directory
+                .incoming(&remote_addr.ip().to_string(), r)
+                .is_none()
+        }) {
+        Decision::Reject {
+            reason: "设备已离线或切换频段".into(),
+        }
+    } else {
+        decision
+    };
     match decision {
         Decision::Reject { reason } => {
             let ack = HelloAck {
@@ -741,6 +815,7 @@ async fn negotiate_new_offer(
             let resolved_paths: Vec<Mutex<Option<PathBuf>>> =
                 (0..count).map(|_| Mutex::new(None)).collect();
             Ok(Some(Arc::new(ActiveTransfer {
+                route,
                 save_root,
                 items,
                 item_bytes: Arc::new(item_bytes),
@@ -919,12 +994,8 @@ async fn receive_one_file(
     let counter = &entry.item_bytes[item_idx as usize];
     let mut current = counter.load(Ordering::Relaxed);
     while start_offset > current {
-        match counter.compare_exchange(
-            current,
-            start_offset,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match counter.compare_exchange(current, start_offset, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => break,
             Err(actual) => current = actual,
         }

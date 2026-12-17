@@ -101,7 +101,7 @@ jobs:
         run: |
           cargo test --release -p anydrop-desktop-tauri --lib -- --include-ignored --test-threads=1
           if ($LASTEXITCODE) { throw "Desktop tests failed" }
-          cargo test --release -p anydrop --test test_clipboard_limits --test test_clipboard_recovery
+          cargo test --release -p anydrop --test test_clipboard_limits --test test_clipboard_recovery --test test_group_isolation
           if ($LASTEXITCODE) { throw "Clipboard transport tests failed" }
 
       - uses: actions/upload-artifact@v4
@@ -213,7 +213,7 @@ jobs:
         run: |
           HOST=$(rustc -vV | sed -n 's/^host: //p')
           cargo test --release --target "$HOST" -p anydrop-desktop-tauri --lib -- --include-ignored --test-threads=1
-          cargo test --release --target "$HOST" -p anydrop --test test_clipboard_limits --test test_clipboard_recovery
+          cargo test --release --target "$HOST" -p anydrop --test test_clipboard_limits --test test_clipboard_recovery --test test_group_isolation
 
       - name: Verify bundled Finder Sync extension
         run: |

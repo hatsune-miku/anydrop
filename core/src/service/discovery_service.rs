@@ -1,3 +1,4 @@
+use super::directory::{Directory, Entry};
 use crate::extension::ip_to_u32::ConvertIpU32;
 use crate::network::peer::Peer;
 use crate::proto::discovery_packet::DiscoveryPacket;
@@ -5,18 +6,25 @@ use crate::service::ShouldInterruptFunctionType;
 use crate::util::network::local_ipv4_addresses;
 use log::{debug, error, info};
 use protobuf::Message;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io;
 use std::io::ErrorKind::{TimedOut, WouldBlock};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const DISCOVERY_TIMEOUT_MILLIS: u64 = 1000;
 const MAX_DISCOVERY_PACKET_BYTES: usize = 4096;
 
 pub type PeerCollectionType = Arc<Mutex<HashSet<Peer>>>;
-pub type PeerLastSeenType = Arc<Mutex<HashMap<String, Instant>>>;
+fn advertise(packet: &mut DiscoveryPacket, directory: Option<&Directory>) {
+    if let Some(dir) = directory {
+        packet.set_session(dir.me.session.clone());
+        packet.set_cross_group(dir.visible);
+        packet.set_data_port(dir.port.into());
+    }
+}
 
 pub fn broadcast_addresses_for_local_addresses(
     local_addresses: &HashSet<Ipv4Addr>,
@@ -50,12 +58,14 @@ pub fn broadcast_addresses_for_local_addresses(
 }
 
 pub struct DiscoveryService {
+    directory: OnceLock<Arc<Directory>>,
     peer_set_ptr: PeerCollectionType,
 }
 
 impl DiscoveryService {
     pub fn new() -> Self {
         Self {
+            directory: OnceLock::new(),
             peer_set_ptr: Arc::new(Mutex::new(HashSet::new())),
         }
     }
@@ -72,6 +82,14 @@ impl DiscoveryService {
                 Err(e)
             }
         }
+    }
+
+    pub fn use_directory(&self, directory: Arc<Directory>) {
+        assert!(self.directory.set(directory).is_ok());
+    }
+
+    pub fn directory(&self) -> Option<&Arc<Directory>> {
+        self.directory.get()
     }
 
     pub fn peers(&self) -> PeerCollectionType {
@@ -93,6 +111,11 @@ impl DiscoveryService {
     }
 
     pub fn peer_lookup(&self, socker_address: &SocketAddr) -> Option<Peer> {
+        if let Some(dir) = self.directory() {
+            return dir
+                .find(&socker_address.ip().to_string(), false)
+                .map(|e| e.peer);
+        }
         if let Ok(locked) = self.peer_set_ptr.lock() {
             for peer in locked.iter() {
                 if *peer.host() == socker_address.ip().to_string() {
@@ -109,7 +132,7 @@ impl DiscoveryService {
         local_addresses: HashSet<Ipv4Addr>,
         server_socket: &UdpSocket,
         peers: PeerCollectionType,
-        last_seen: Option<PeerLastSeenType>,
+        directory: Option<Arc<Directory>>,
         packet: DiscoveryPacket,
         group_identifier: u32,
         hostname: &str,
@@ -121,7 +144,23 @@ impl DiscoveryService {
             return Err("Received packet from self".into());
         }
 
-        if packet.group_identifier() != group_identifier {
+        if let Some(dir) = &directory {
+            let port = u16::try_from(packet.data_port()).unwrap_or_default();
+            let peer = Peer::from(
+                &sender_address_ipv4,
+                port,
+                Some(&packet.host_name().to_string()),
+            )
+            .with_device_id(packet.device_id());
+            if !dir.observe(Entry::new(
+                peer,
+                packet.group_identifier(),
+                packet.session(),
+                packet.cross_group(),
+            )) {
+                return Ok(());
+            }
+        } else if packet.group_identifier() != group_identifier {
             // Group identity mismatch.
             debug!(
                 "Dropped packet from different group (mine={}, theirs={}).",
@@ -146,6 +185,7 @@ impl DiscoveryService {
             // exactly as we do on our end.
             debug!("Responding to discovery request from {}", sender_address);
             let mut response_packet = DiscoveryPacket::new();
+            advertise(&mut response_packet, directory.as_deref());
             response_packet.set_address(0); // see broadcast_discovery_request
             response_packet.set_server_port(packet.server_port());
             response_packet.set_group_identifier(group_identifier);
@@ -168,6 +208,9 @@ impl DiscoveryService {
             }
         }
 
+        if directory.is_some() {
+            return Ok(());
+        }
         debug!("Adding peer {} to peer set.", sender_address);
         if let Ok(mut locked) = peers.lock() {
             locked.insert(
@@ -179,12 +222,6 @@ impl DiscoveryService {
                 .with_device_id(packet.device_id()),
             );
             debug!("Added peer {} to peer set.", sender_address);
-        }
-
-        if let Some(last_seen_arc) = last_seen {
-            if let Ok(mut map) = last_seen_arc.lock() {
-                map.insert(sender_address_ipv4.to_string(), Instant::now());
-            }
         }
 
         Ok(())
@@ -210,6 +247,7 @@ impl DiscoveryService {
         group_identifier: u32,
         hostname: &str,
         device_id: &str,
+        directory: Option<&Directory>,
     ) -> Result<(), io::Error> {
         // Ephemeral source port — outgoing-only socket, the response comes
         // back to our server_port (which the recipient reads from the
@@ -220,6 +258,7 @@ impl DiscoveryService {
         };
 
         let mut packet = DiscoveryPacket::new();
+        advertise(&mut packet, directory);
         packet.set_address(0);
         packet.set_server_port(our_server_port as u32);
         packet.set_group_identifier(group_identifier);
@@ -243,6 +282,7 @@ impl DiscoveryService {
         group_identifier: u32,
         hostname: &str,
         device_id: &str,
+        directory: Option<&Directory>,
     ) -> Result<(), io::Error> {
         let client_socket = Self::create_broadcast_socket(client_port)?;
         let broadcast_addresses = match local_ipv4_addresses() {
@@ -263,6 +303,7 @@ impl DiscoveryService {
         // the multi-virtual-NIC pollution bug (one broadcast per NIC, all
         // NIC IPs ending up in the remote peer set).  The field is kept in
         // the proto for wire compatibility; updated receivers ignore it.
+        advertise(&mut broadcast_packet, directory);
         broadcast_packet.set_address(0);
         broadcast_packet.set_server_port(server_port as u32);
         broadcast_packet.set_group_identifier(group_identifier);
@@ -291,7 +332,7 @@ impl DiscoveryService {
         client_port: u16,
         server_port: u16,
         peer_set_ptr: PeerCollectionType,
-        last_seen: Option<PeerLastSeenType>,
+        directory: Option<Arc<Directory>>,
         should_interrupt: ShouldInterruptFunctionType,
         group_identifier: u32,
         hostname: String,
@@ -308,14 +349,27 @@ impl DiscoveryService {
                 group_identifier,
                 &hostname,
                 &device_id,
+                directory.as_deref(),
             );
         }
 
         info!("Discovery service online and ready for connections.");
+        let mut last_broadcast = std::time::Instant::now();
 
         loop {
             if should_interrupt() {
                 break;
+            }
+            if directory.is_some() && last_broadcast.elapsed() >= Duration::from_secs(3) {
+                last_broadcast = std::time::Instant::now();
+                let _ = Self::broadcast_discovery_request(
+                    client_port,
+                    server_port,
+                    group_identifier,
+                    &hostname,
+                    &device_id,
+                    directory.as_deref(),
+                );
             }
             let (packet_size, src_addr) = match server_socket.recv_from(&mut buf) {
                 Ok(r) => r,
@@ -348,6 +402,16 @@ impl DiscoveryService {
                     }
                 };
 
+                // Only the isolated native integration fixture runs both ends on loopback.
+                #[cfg(debug_assertions)]
+                let test_loopback = std::env::var_os("ANYDROP_TEST_CONFIG_DIR").is_some()
+                    && std::env::var_os("ANYDROP_TEST_LOOPBACK").is_some();
+                #[cfg(not(debug_assertions))]
+                let test_loopback = false;
+                let mut local_addresses = local_addresses;
+                if test_loopback {
+                    local_addresses.remove(&Ipv4Addr::LOCALHOST);
+                }
                 // Override the peer address in the packet with the actual UDP
                 // source IP reported by the OS.  Peers advertise all their
                 // local addresses in the packet payload (one broadcast per
@@ -359,7 +423,10 @@ impl DiscoveryService {
                 if let SocketAddr::V4(v4_src) = src_addr {
                     // Reject the entire loopback range, even addresses that
                     // aren't explicitly assigned to a local interface.
-                    if v4_src.ip().is_loopback() || v4_src.ip().is_unspecified() {
+                    if (v4_src.ip().is_loopback()
+                        && !(test_loopback && *v4_src.ip() == Ipv4Addr::LOCALHOST))
+                        || v4_src.ip().is_unspecified()
+                    {
                         continue;
                     }
                     packet.set_address(v4_src.ip().to_u32());
@@ -369,7 +436,7 @@ impl DiscoveryService {
                     local_addresses,
                     &server_socket,
                     peer_set_ptr.clone(),
-                    last_seen.clone(),
+                    directory.clone(),
                     packet,
                     group_identifier,
                     &hostname,

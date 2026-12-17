@@ -18,8 +18,9 @@ use crate::packet::data::text_packet::TextPacket;
 use crate::service;
 use crate::service::anydrop_service::AnyDropService;
 use crate::service::context::data_service_context::DataServiceContext;
+use crate::service::directory::Directory;
 use crate::service::discovery_service::DiscoveryService;
-use log::{error, info};
+use log::info;
 use std::os::raw::c_char;
 use std::ptr::copy;
 use std::sync::Arc;
@@ -72,7 +73,15 @@ pub unsafe extern "C" fn anydrop_create_service(
     };
     let anydrop = AnyDropService::new(&config);
     let anydrop = match anydrop {
-        Ok(anydrop) => Box::into_raw(Box::new(anydrop)),
+        Ok(anydrop) => {
+            anydrop.discovery_service().use_directory(Directory::new(
+                format!("{:032x}", rand::random::<u128>()),
+                group_identifier,
+                text_service_listen_port,
+                false,
+            ));
+            Box::into_raw(Box::new(anydrop))
+        }
         Err(_) => std::ptr::null_mut(),
     };
 
@@ -94,7 +103,9 @@ pub extern "C" fn anydrop_lan_discovery_service(
 
     let service_disc = anydrop.discovery_service();
     let peers_ptr = service_disc.peers();
-    drop(service_disc);
+    let Some(directory) = service_disc.directory().cloned() else {
+        return;
+    };
 
     info!(
         "lib: Discovery service starting (cp={},sp={},gid={})",
@@ -107,11 +118,11 @@ pub extern "C" fn anydrop_lan_discovery_service(
         config.discovery_service_client_port,
         config.discovery_service_server_port,
         peers_ptr,
-        None,
+        Some(directory.clone()),
         Box::new(move || should_interrupt()),
         config.group_identifier,
         crate::util::os::OSUtil::hostname(),
-        String::new(), // generic entrypoint advertises no device id
+        directory.me.device.clone(),
     );
 
     info!("lib: Discovery service stopped.");
@@ -168,10 +179,12 @@ pub extern "C" fn anydrop_get_peers(anydrop_ptr: *mut AnyDropService, buffer: *m
     let anydrop = unsafe { &mut *anydrop_ptr };
     let service_disc = anydrop.discovery_service();
 
-    if let Ok(peers_ptr) = service_disc.peers().lock() {
-        let joined = peers_ptr
-            .iter()
-            .map(|peer| peer.to_string())
+    if let Some(dir) = service_disc.directory() {
+        let joined = dir
+            .list(false)
+            .into_iter()
+            .filter(|e| e.compatible())
+            .map(|entry| entry.peer.to_string())
             .collect::<Vec<String>>()
             .join(",");
         let bytes = joined.as_bytes();
@@ -184,7 +197,7 @@ pub extern "C" fn anydrop_get_peers(anydrop_ptr: *mut AnyDropService, buffer: *m
         }
         return bytes.len() as u32;
     }
-    error!("lib: Failed to get peers");
+
     0
 }
 

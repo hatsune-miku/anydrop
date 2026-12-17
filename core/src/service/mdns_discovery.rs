@@ -1,9 +1,6 @@
 //! mDNS / DNS-SD discovery, complementing the legacy UDP broadcast scan.
 //!
-//! Both paths feed the **same** `peers` set and `last_seen` map — they
-//! independently insert into a `HashSet<Peer>` keyed by `(host, port)`, so a
-//! peer reachable on both channels is naturally deduplicated.
-//!
+//! Desktop mDNS and UDP share one scoped directory and expiry policy.
 //! Why have both:
 //! * UDP broadcast is fast and simple but limited to the same broadcast
 //!   domain and gets dropped by routers / some access points with strict
@@ -15,6 +12,7 @@
 //!
 //! Running both gives us a strict superset of either alone's coverage.
 
+use super::directory::{Directory, Entry};
 use crate::network::peer::Peer;
 use crate::service::discovery_service::PeerCollectionType;
 use crate::util::network::local_ipv4_addresses;
@@ -22,23 +20,19 @@ use log::{info, warn};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// DNS-SD service type for AnyDrop instances on the local link.
 pub const SERVICE_TYPE: &str = "_anydrop._udp.local.";
-
-/// Shape of the `last_seen` map the host application maintains for TTL-based
-/// peer expiry. Matches what the UDP `DiscoveryService` writes into.
-pub type LastSeenMap = Arc<Mutex<HashMap<String, Instant>>>;
 
 /// Run the mDNS responder + browser until `should_interrupt` returns `true`.
 ///
 /// Blocks the calling thread. Intended to be run from a dedicated worker.
 pub fn run(
     peers: PeerCollectionType,
-    last_seen: Option<LastSeenMap>,
+    directory: Option<Arc<Directory>>,
     data_port: u16,
     group_id: u32,
     display_name: String,
@@ -61,6 +55,10 @@ pub fn run(
     props.insert("dn".into(), display_name.clone());
     props.insert("did".into(), device_id.clone());
 
+    if let Some(dir) = &directory {
+        props.insert("sid".into(), dir.me.session.clone());
+        props.insert("cross".into(), if dir.visible { "1" } else { "0" }.into());
+    }
     let instance = sanitize_instance(&display_name);
 
     let info = ServiceInfo::new(
@@ -100,12 +98,12 @@ pub fn run(
             drained = true;
             match ev {
                 ServiceEvent::ServiceResolved(svc) => {
-                    handle_resolved(svc, group_id, &peers, last_seen.as_ref());
+                    handle_resolved(svc, group_id, &peers, directory.as_deref());
                 }
                 ServiceEvent::ServiceRemoved(_, fullname) => {
-                    // We don't keep a fullname → peer map, so we don't actively
-                    // prune here — the host's TTL sweep will catch removed
-                    // peers within seconds once mDNS stops refreshing them.
+                    if let Some(dir) = &directory {
+                        dir.remove_mobile(&fullname);
+                    }
                     info!("mdns: service removed: {}", fullname);
                 }
                 _ => {}
@@ -130,14 +128,15 @@ fn handle_resolved(
     svc: mdns_sd::ServiceInfo,
     expected_group: u32,
     peers: &PeerCollectionType,
-    last_seen: Option<&LastSeenMap>,
+    directory: Option<&Directory>,
 ) {
-    // Group filter — silently drop peers that advertise a different group_id.
-    let group: u32 = svc
+    let Some(group) = svc
         .get_property_val_str("g")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    if group != expected_group {
+        .and_then(|g| g.parse::<u32>().ok())
+    else {
+        return;
+    };
+    if directory.is_none() && group != expected_group {
         return;
     }
 
@@ -162,11 +161,6 @@ fn handle_resolved(
         return;
     }
 
-    let now = Instant::now();
-    let mut peer_set = match peers.lock() {
-        Ok(g) => g,
-        Err(_) => return,
-    };
     for addr in addrs {
         let IpAddr::V4(v4) = addr else {
             continue; // IPv6 elided for now — the rest of the stack is v4
@@ -175,12 +169,19 @@ fn handle_resolved(
             continue; // never treat 127.0.0.1 / 0.0.0.0 as a peer
         }
         let peer = Peer::from(&v4, port, Some(&display)).with_device_id(device_id.clone());
-        let host_key = peer.host().clone();
-        peer_set.replace(peer);
-        if let Some(ls) = last_seen {
-            if let Ok(mut m) = ls.lock() {
-                m.insert(host_key, now);
+        if let Some(dir) = directory {
+            let mut entry = Entry::new(
+                peer,
+                group,
+                svc.get_property_val_str("sid").unwrap_or_default(),
+                svc.get_property_val_str("cross") == Some("1"),
+            );
+            if svc.get_property_val_str("cap") == Some("clipboardText") {
+                entry = entry.mobile(svc.get_fullname());
             }
+            dir.observe(entry);
+        } else if let Ok(mut peers) = peers.lock() {
+            peers.replace(peer);
         }
     }
 }
@@ -218,8 +219,15 @@ mod tests {
     fn discovery_skips_the_entire_announcement_if_one_address_is_local() {
         let peers = PeerCollectionType::default();
         let resolve = |addresses: &str| {
-            let info = ServiceInfo::new(SERVICE_TYPE, "peer", "peer.local.", addresses, 9819, None)
-                .unwrap();
+            let info = ServiceInfo::new(
+                SERVICE_TYPE,
+                "peer",
+                "peer.local.",
+                addresses,
+                9819,
+                &[("g", "0")][..],
+            )
+            .unwrap();
             handle_resolved(info, 0, &peers, None);
         };
 

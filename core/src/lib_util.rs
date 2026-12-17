@@ -82,12 +82,37 @@ fn broadcast_to_devices(
     kind: MagicNumbers,
     bytes: Arc<Vec<u8>>,
 ) {
-    let peers = service
-        .peers()
-        .lock()
-        .map(|p| p.iter().cloned().collect())
-        .unwrap_or_default();
+    let directory = service.directory().cloned();
+    let mut routes = std::collections::HashMap::new();
+    let peers = if let Some(dir) = &directory {
+        if dir.me.group != config.group_identifier {
+            return;
+        }
+        dir.list(false)
+            .into_iter()
+            .filter(|e| e.compatible())
+            .map(|e| {
+                routes.insert(
+                    e.peer.host().clone(),
+                    crate::service::directory::Route {
+                        from: dir.me.clone(),
+                        to: e.identity,
+                    },
+                );
+                e.peer
+            })
+            .collect()
+    } else {
+        service
+            .peers()
+            .lock()
+            .map(|p| p.iter().cloned().collect())
+            .unwrap_or_default()
+    };
+    let routes = Arc::new(routes);
     for candidates in group_device_addresses(peers) {
+        let dir = directory.clone();
+        let routes = routes.clone();
         let bytes = bytes.clone();
         let port = config.data_service_listen_port;
         let magic = kind.value();
@@ -108,13 +133,28 @@ fn broadcast_to_devices(
                     .iter()
                     .find(|p| p.host() == &ip.to_string())
                     .unwrap();
-                match DataService::send_once_with_retry(
-                    peer,
-                    port,
-                    MagicNumbers::from(magic).unwrap(),
-                    &bytes,
-                    Duration::from_millis(CONNECTION_TIMEOUT_MILLIS),
-                ) {
+                let result = if let Some(dir) = &dir {
+                    let Some(route) = routes.get(peer.host()) else {
+                        continue;
+                    };
+                    DataService::send_scoped(
+                        dir,
+                        route,
+                        peer,
+                        MagicNumbers::from(magic).unwrap(),
+                        &bytes,
+                        Duration::from_millis(CONNECTION_TIMEOUT_MILLIS),
+                    )
+                } else {
+                    DataService::send_once_with_retry(
+                        peer,
+                        port,
+                        MagicNumbers::from(magic).unwrap(),
+                        &bytes,
+                        Duration::from_millis(CONNECTION_TIMEOUT_MILLIS),
+                    )
+                };
+                match result {
                     Ok(()) => return,
                     Err(error) => last_error = format!("{}:{port}: {error}", peer.host()),
                 }

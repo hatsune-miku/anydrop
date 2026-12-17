@@ -12,8 +12,12 @@
 pub mod cert;
 pub mod client;
 pub mod protocol;
+pub mod scope;
 pub mod server;
 pub mod walk;
+
+use crate::service::directory::Route;
+use scope::{Access, Destination};
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -60,6 +64,7 @@ pub enum TransferStatus {
 /// `on_offer` callback registered with [`start_server`].
 #[derive(Clone, Debug)]
 pub struct TransferOffer {
+    pub route: Option<Route>,
     pub transfer_id: u64,
     pub remote_addr: SocketAddr,
     pub display_name: String,
@@ -107,13 +112,19 @@ pub type OnResumeRequest = Arc<dyn Fn(u64) + Send + Sync + 'static>;
 /// synchronous accept/reject API.
 #[derive(Default)]
 pub(crate) struct PendingOffers {
+    pub access: Option<Access>,
     /// transfer_id → oneshot sender filled in by `ServerHandle::respond`.
-    pub map: Mutex<HashMap<u64, oneshot::Sender<Decision>>>,
+    pub map: Mutex<HashMap<u64, PendingDecision>>,
+}
+pub(crate) struct PendingDecision {
+    pub manual_only: bool,
+    pub answer: oneshot::Sender<Decision>,
 }
 
 /// Stored args for a send so it can be resumed verbatim after pause.
 #[derive(Clone)]
 pub(crate) struct SendArgs {
+    pub dest: Option<Destination>,
     pub target: SocketAddr,
     pub paths: Vec<PathBuf>,
 }
@@ -151,23 +162,70 @@ impl ServerHandle {
 
     /// Respond to a pending offer. Safe to call from any thread.
     pub fn respond(&self, transfer_id: u64, decision: Decision) {
-        let sender = self.pending.map.lock().unwrap().remove(&transfer_id);
-        if let Some(tx) = sender {
-            let _ = tx.send(decision);
+        self.answer(transfer_id, decision, false);
+    }
+
+    /// Only for an explicit response to the individual offer in the receiver UI.
+    pub fn respond_manually(&self, transfer_id: u64, decision: Decision) {
+        self.answer(transfer_id, decision, true);
+    }
+
+    fn answer(&self, id: u64, decision: Decision, manual: bool) {
+        let mut waiting = self.pending.map.lock().unwrap();
+        if !manual
+            && matches!(decision, Decision::Accept { .. })
+            && waiting.get(&id).is_some_and(|d| d.manual_only)
+        {
+            return;
+        }
+        if let Some(pending) = waiting.remove(&id) {
+            let _ = pending.answer.send(decision);
         }
     }
 
     /// Send one or more files/folders to `target`.
     pub fn send_paths(&self, target: SocketAddr, paths: Vec<PathBuf>) -> u64 {
         let transfer_id: u64 = rand::random();
-        self.send_with_id(transfer_id, target, paths);
+        assert!(
+            self.pending.access.is_none(),
+            "scoped transfer requires a route"
+        );
+        self.send_with_id(transfer_id, target, paths, None);
         transfer_id
+    }
+
+    pub fn send_scoped(
+        &self,
+        target: SocketAddr,
+        paths: Vec<PathBuf>,
+        route: Route,
+    ) -> Result<u64, String> {
+        let directory = self
+            .pending
+            .access
+            .as_ref()
+            .ok_or("服务未启动")?
+            .directory
+            .clone();
+        let dest = Destination { directory, route };
+        if !dest.valid(target) {
+            return Err("目标已变化".into());
+        }
+        let id = rand::random();
+        self.send_with_id(id, target, paths, Some(dest));
+        Ok(id)
     }
 
     /// Internal: spawn a send using a caller-chosen `transfer_id`. Used by
     /// `send_paths` (fresh id) and `resume_transfer` (existing id, server
     /// recognizes and resumes from saved offsets).
-    fn send_with_id(&self, transfer_id: u64, target: SocketAddr, paths: Vec<PathBuf>) {
+    fn send_with_id(
+        &self,
+        transfer_id: u64,
+        target: SocketAddr,
+        paths: Vec<PathBuf>,
+        dest: Option<Destination>,
+    ) {
         let token = CancellationToken::new();
         let pause = CancellationToken::new();
         self.cancels
@@ -181,6 +239,7 @@ impl ServerHandle {
         self.send_args.lock().unwrap().insert(
             transfer_id,
             SendArgs {
+                dest: dest.clone(),
                 target,
                 paths: paths.clone(),
             },
@@ -200,17 +259,18 @@ impl ServerHandle {
                 on_progress.clone(),
                 token,
                 pause,
+                dest,
             )
             .await;
             // The send task has ended (done, paused, cancelled, or errored).
-            // Tear down the per-transfer cancel/pause tokens. `send_args` is
-            // kept across pause so `resume_transfer` can re-fire; it is only
-            // dropped on a hard error here (cancel/AllDone drop it in their
-            // own handlers).
-            cancels.lock().unwrap().remove(&transfer_id);
-            pauses.lock().unwrap().remove(&transfer_id);
-            if let Err(e) = result {
+            // Only a paused transfer can be resumed. Retire the send args
+            // before unlocking the id to prevent replay of a completed send.
+            if !matches!(result, Ok(client::SendState::Paused)) {
                 send_args.lock().unwrap().remove(&transfer_id);
+            }
+            pauses.lock().unwrap().remove(&transfer_id);
+            cancels.lock().unwrap().remove(&transfer_id);
+            if let Err(e) = result {
                 on_progress(ProgressUpdate {
                     transfer_id,
                     direction: Direction::Send,
@@ -276,8 +336,18 @@ impl ServerHandle {
     /// the receiver's resume path picks up automatically.
     pub fn resume_transfer(&self, transfer_id: u64) -> bool {
         let args = self.send_args.lock().unwrap().get(&transfer_id).cloned();
-        if let Some(SendArgs { target, paths }) = args {
-            self.send_with_id(transfer_id, target, paths);
+        if let Some(SendArgs {
+            target,
+            paths,
+            dest,
+        }) = args
+        {
+            if dest.as_ref().is_some_and(|d| !d.valid(target))
+                || self.cancels.lock().unwrap().contains_key(&transfer_id)
+            {
+                return false;
+            }
+            self.send_with_id(transfer_id, target, paths, dest);
             true
         } else {
             false
@@ -294,8 +364,24 @@ impl ServerHandle {
     /// to the sender's own `resume_transfer`). Fire-and-forget on the runtime,
     /// like `send_paths`.
     pub fn request_remote_resume(&self, target: SocketAddr, transfer_id: u64) {
+        let dest = if let Some(access) = &self.pending.access {
+            let dir = &access.directory;
+            let host = &target.ip().to_string();
+            let Some(e) = dir.find(host, false).or_else(|| dir.find(host, true)) else {
+                return;
+            };
+            Some(Destination {
+                directory: dir.clone(),
+                route: Route {
+                    from: dir.me.clone(),
+                    to: e.identity,
+                },
+            })
+        } else {
+            None
+        };
         self.runtime.spawn(async move {
-            client::request_resume_impl(target, transfer_id).await;
+            client::request_resume_impl(target, transfer_id, dest).await;
         });
     }
 
@@ -331,6 +417,29 @@ where
     P: Fn(ProgressUpdate) + Send + Sync + 'static,
     R: Fn(u64) + Send + Sync + 'static,
 {
+    start_scoped_server(
+        bind_addr,
+        display_name,
+        on_offer,
+        on_progress,
+        on_resume_request,
+        None,
+    )
+}
+
+pub fn start_scoped_server<O, P, R>(
+    bind_addr: SocketAddr,
+    display_name: String,
+    on_offer: O,
+    on_progress: P,
+    on_resume_request: R,
+    access: Option<Access>,
+) -> Result<ServerHandle, String>
+where
+    O: Fn(TransferOffer) + Send + Sync + 'static,
+    P: Fn(ProgressUpdate) + Send + Sync + 'static,
+    R: Fn(u64) + Send + Sync + 'static,
+{
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -345,16 +454,19 @@ where
         let _g = runtime.enter();
         quinn::Endpoint::server(server_cfg, bind_addr).map_err(|e| format!("endpoint: {}", e))?
     };
-    let local_addr = endpoint.local_addr().map_err(|e| format!("local_addr: {}", e))?;
+    let local_addr = endpoint
+        .local_addr()
+        .map_err(|e| format!("local_addr: {}", e))?;
 
-    let pending = Arc::new(PendingOffers::default());
+    let pending = Arc::new(PendingOffers {
+        access,
+        ..Default::default()
+    });
     let on_offer: OnOffer = Arc::new(on_offer);
     let on_progress: OnProgress = Arc::new(on_progress);
     let on_resume_request: OnResumeRequest = Arc::new(on_resume_request);
-    let cancels: Arc<Mutex<HashMap<u64, CancellationToken>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-    let pauses: Arc<Mutex<HashMap<u64, CancellationToken>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let cancels: Arc<Mutex<HashMap<u64, CancellationToken>>> = Arc::new(Mutex::new(HashMap::new()));
+    let pauses: Arc<Mutex<HashMap<u64, CancellationToken>>> = Arc::new(Mutex::new(HashMap::new()));
     let send_args: Arc<Mutex<HashMap<u64, SendArgs>>> = Arc::new(Mutex::new(HashMap::new()));
 
     {
@@ -362,7 +474,21 @@ where
         let pending = pending.clone();
         let on_offer = on_offer.clone();
         let on_progress = on_progress.clone();
-        let on_resume_request = on_resume_request.clone();
+        let resume_args = send_args.clone();
+        let on_resume_request = Arc::new(move |id, source: Option<Route>| {
+            let valid = match source {
+                None => true,
+                Some(route) => resume_args
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .and_then(|args| args.dest.as_ref())
+                    .is_some_and(|d| d.route.to == route.from && d.route.from == route.to),
+            };
+            if valid {
+                on_resume_request(id);
+            }
+        });
         let cancels = cancels.clone();
         let pauses = pauses.clone();
         runtime.spawn(async move {

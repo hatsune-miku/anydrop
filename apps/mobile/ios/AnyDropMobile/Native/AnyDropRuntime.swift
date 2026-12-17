@@ -16,6 +16,7 @@ import UIKit
   private var status = ""
   private var lastReceived = ""
   private var generation = 0
+  private var session = ""
   private var group: UInt32 { UInt32(preferences.object(forKey: "group") as? UInt64 ?? 0) }
   private var displayName: String {
     preferences.string(forKey: "displayName") ?? UIDevice.current.name
@@ -81,6 +82,7 @@ import UIKit
   func start() throws -> String {
     if running { return snapshot() }
     generation += 1
+    session = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     let current = generation
     let server = try NWListener(using: .tcp, on: .any)
     listener = server
@@ -98,7 +100,7 @@ import UIKit
           NetService.data(fromTXTRecord: [
             "g": Data(String(self.group).utf8), "dn": Data(self.displayName.utf8),
             "did": Data(self.deviceID.utf8), "v": Data("0.1.0".utf8),
-            "cap": Data("clipboardText".utf8),
+            "cap": Data("clipboardText".utf8), "sid": Data(self.session.utf8),
           ]))
         self.advertised = service
         service.publish()
@@ -168,7 +170,8 @@ import UIKit
     func field(_ key: String) -> String {
       String(data: values[key] ?? Data(), encoding: .utf8) ?? ""
     }
-    guard field("did") != deviceID, UInt32(field("g")) == group else {
+    guard field("did") != deviceID, UInt32(field("g")) == group, field("sid").utf8.count == 32,
+      field("sid").allSatisfy({ $0.isHexDigit }) else {
       peers.removeValue(forKey: sender.name)
       peerAddresses.removeValue(forKey: sender.name)
       return
@@ -187,12 +190,20 @@ import UIKit
         }
       })
     peers[sender.name] = [
-      "id": field("did").isEmpty ? sender.name : field("did"),
+      "sid": field("sid"), "id": field("did").isEmpty ? sender.name : field("did"),
       "name": field("dn").isEmpty ? sender.name : field("dn"), "host": host, "port": sender.port,
     ]
   }
   func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
     status = "发布设备失败：\(errorDict)"
+  }
+  private func greeting(from: String, to: String) -> Data {
+    var value = group.bigEndian
+    var data = Data("ADG1".utf8)
+    withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+    data.append(contentsOf: from.utf8)
+    data.append(contentsOf: to.utf8)
+    return data
   }
   func sendText(_ text: String, completion: @escaping (String?, NSError?) -> Void) {
     guard running else {
@@ -214,7 +225,7 @@ import UIKit
     var succeeded = 0
     var failures: [String] = []
     for peer in targets {
-      guard let host = peer["host"] as? String, let port = peer["port"] as? Int else { continue }
+      guard let sid = peer["sid"] as? String, let host = peer["host"] as? String, let port = peer["port"] as? Int else { continue }
       let connection = NWConnection(
         host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
       let token = UUID()
@@ -242,7 +253,17 @@ import UIKit
       }
       connection.stateUpdateHandler = { state in
         switch state {
-        case .ready: connection.send(content: payload, completion: .contentProcessed { finish($0) })
+        case .ready:
+          let hello = self.greeting(from: self.session, to: sid)
+          connection.send(content: hello, completion: .contentProcessed { error in
+            if let error { finish(error); return }
+            connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { data, _, _, _ in
+              guard !finished, self.running, self.generation == current, data == Data("ADOK".utf8),
+                self.peers.values.contains(where: { $0["sid"] as? String == sid })
+              else { finish(self.failure("设备已离线或切换频段")); return }
+              connection.send(content: payload, completion: .contentProcessed { finish($0) })
+            }
+          })
         case .failed(let error): finish(error)
         case .cancelled: finish(self.failure("发送已停止"))
         default: break
@@ -253,7 +274,7 @@ import UIKit
     }
   }
   private func receive(_ connection: NWConnection, generation current: Int) {
-    // Legacy text packets lack a channel field. Admit only resolved same-channel peers.
+    // Bind one frame to the same group and both current discovery sessions.
     guard receiveText, running, incoming.count < 8,
       case .hostPort(let remoteHost, _) = connection.endpoint,
       peerAddresses.values.contains(where: { $0.contains(String(describing: remoteHost)) })
@@ -263,6 +284,13 @@ import UIKit
     }
     let token = UUID()
     incoming[token] = connection
+    var hello: Data?
+    func valid() -> Bool {
+      self.running && self.generation == current && self.receiveText && self.peerAddresses.contains { name, ips in
+        guard ips.contains(String(describing: remoteHost)), let sid = self.peers[name]?["sid"] as? String else { return false }
+        return hello == self.greeting(from: sid, to: self.session)
+      }
+    }
     var buffer = Data()
     var ended = false
     func finish() {
@@ -288,7 +316,7 @@ import UIKit
           }
           if buffer.count >= length + 4 {
             defer { finish() }
-            guard self.running, self.generation == current, self.receiveText,
+            guard valid(),
               let text = try? TextWire.decode(buffer)
             else { return }
             self.lastReceived = text
@@ -303,7 +331,13 @@ import UIKit
       }
     }
     connection.start(queue: .main)
-    read()
+    connection.receive(minimumIncompleteLength: 72, maximumLength: 72) { data, _, _, _ in
+      hello = data
+      guard !ended, valid() else { finish(); return }
+      connection.send(content: Data("ADOK".utf8), completion: .contentProcessed { error in
+        if error == nil { read() } else { finish() }
+      })
+    }
     DispatchQueue.main.asyncAfter(deadline: .now() + 8) { finish() }
   }
   func clipboard() throws -> String { throw failure("请使用系统粘贴按钮或文本框的粘贴菜单") }

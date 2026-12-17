@@ -21,6 +21,7 @@ use super::protocol::{
     ClientIntro, Hello, HelloAck, Item, Status, CLOSE_CANCEL, CLOSE_DONE, CLOSE_PAUSE,
     DATA_HEADER_LEN,
 };
+use super::scope::Destination;
 use super::server::{read_msg, write_msg};
 use super::walk::walk_paths;
 use super::{Direction, OnProgress, ProgressUpdate, TransferStatus};
@@ -72,8 +73,12 @@ const BACKOFF_CAP_MS: u64 = 16_000;
 ///
 /// Fire-and-forget: errors are logged, not surfaced, since this is only a
 /// nudge. If it fails, the user can retry resume.
-pub(crate) async fn request_resume_impl(target: SocketAddr, transfer_id: u64) {
-    if let Err(e) = request_resume_inner(target, transfer_id).await {
+pub(crate) async fn request_resume_impl(
+    target: SocketAddr,
+    transfer_id: u64,
+    dest: Option<Destination>,
+) {
+    if let Err(e) = request_resume_inner(target, transfer_id, dest).await {
         warn!(
             "transfer: resume request to {} for transfer_id={} failed: {}",
             target, transfer_id, e
@@ -81,7 +86,11 @@ pub(crate) async fn request_resume_impl(target: SocketAddr, transfer_id: u64) {
     }
 }
 
-async fn request_resume_inner(target: SocketAddr, transfer_id: u64) -> Result<(), String> {
+async fn request_resume_inner(
+    target: SocketAddr,
+    transfer_id: u64,
+    dest: Option<Destination>,
+) -> Result<(), String> {
     let bind_addr: SocketAddr = "0.0.0.0:0".parse().unwrap();
     let mut endpoint =
         quinn::Endpoint::client(bind_addr).map_err(|e| format!("client endpoint: {}", e))?;
@@ -93,10 +102,13 @@ async fn request_resume_inner(target: SocketAddr, transfer_id: u64) -> Result<()
         .await
         .map_err(|e| format!("handshake: {}", e))?;
 
-    let (mut ctrl_send, _ctrl_recv) = conn
+    let (mut ctrl_send, mut ctrl_recv) = conn
         .open_bi()
         .await
         .map_err(|e| format!("open ctrl: {}", e))?;
+    if let Some(d) = dest {
+        d.check(target, &mut ctrl_send, &mut ctrl_recv).await?;
+    }
     write_msg(&mut ctrl_send, &ClientIntro::Resume { transfer_id }).await?;
     let _ = ctrl_send.finish();
     // Give the bytes a moment to flush before tearing down, then close
@@ -107,6 +119,11 @@ async fn request_resume_inner(target: SocketAddr, transfer_id: u64) -> Result<()
     Ok(())
 }
 
+pub(crate) enum SendState {
+    Paused,
+    Finished,
+}
+
 pub(crate) async fn send_paths_impl(
     transfer_id: u64,
     target: SocketAddr,
@@ -115,7 +132,8 @@ pub(crate) async fn send_paths_impl(
     on_progress: OnProgress,
     cancel: CancellationToken,
     pause: CancellationToken,
-) -> Result<(), String> {
+    dest: Option<Destination>,
+) -> Result<SendState, String> {
     if paths.is_empty() {
         return Err("no paths".into());
     }
@@ -197,13 +215,14 @@ pub(crate) async fn send_paths_impl(
             on_progress.clone(),
             cancel.clone(),
             pause.clone(),
+            dest.as_ref(),
         )
         .await
         {
-            Ok(AttemptOutcome::Done) => return Ok(()),
+            Ok(AttemptOutcome::Done) => return Ok(SendState::Finished),
             Ok(AttemptOutcome::Paused) => {
                 // Either we paused locally or the peer paused. Surface Paused,
-                // keep send_args (mod.rs only drops them on Err), and stop —
+                // keep send_args, and stop —
                 // resume is user-driven, so we must NOT auto-reconnect.
                 return emit_paused(
                     transfer_id,
@@ -239,11 +258,10 @@ pub(crate) async fn send_paths_impl(
                     status: TransferStatus::Rejected,
                     error: Some(reason),
                 });
-                return Ok(());
+                return Ok(SendState::Finished);
             }
             Ok(AttemptOutcome::Aborted(reason)) => {
-                let total_done: u64 =
-                    bytes_sent.iter().map(|c| c.load(Ordering::Relaxed)).sum();
+                let total_done: u64 = bytes_sent.iter().map(|c| c.load(Ordering::Relaxed)).sum();
                 on_progress(ProgressUpdate {
                     transfer_id,
                     direction: Direction::Send,
@@ -268,8 +286,7 @@ pub(crate) async fn send_paths_impl(
                 // Echo the per-attempt error into the progress stream so the
                 // host UI's log can show it — otherwise the only signal a
                 // user sees is the final aggregate failure after all retries.
-                let total_done: u64 =
-                    bytes_sent.iter().map(|c| c.load(Ordering::Relaxed)).sum();
+                let total_done: u64 = bytes_sent.iter().map(|c| c.load(Ordering::Relaxed)).sum();
                 on_progress(ProgressUpdate {
                     transfer_id,
                     direction: Direction::Send,
@@ -355,7 +372,7 @@ enum AttemptOutcome {
 }
 
 /// Emit a TransferStatus::Cancelled progress update from the send-side and
-/// return Ok(()). The bytes_sent snapshot becomes total_done so the UI can
+/// return Finished. The bytes_sent snapshot becomes total_done so the UI can
 /// show "stopped at X / Y bytes".
 fn emit_cancelled(
     transfer_id: u64,
@@ -364,7 +381,7 @@ fn emit_cancelled(
     total_size: u64,
     bytes_sent: &[AtomicU64],
     on_progress: &OnProgress,
-) -> Result<(), String> {
+) -> Result<SendState, String> {
     let total_done: u64 = bytes_sent.iter().map(|c| c.load(Ordering::Relaxed)).sum();
     on_progress(ProgressUpdate {
         transfer_id,
@@ -380,13 +397,10 @@ fn emit_cancelled(
         status: TransferStatus::Cancelled,
         error: None,
     });
-    Ok(())
+    Ok(SendState::Finished)
 }
 
-/// Emit a TransferStatus::Paused progress update from the send-side and return
-/// Ok(()). Like `emit_cancelled` but keeps resume state alive (the caller in
-/// mod.rs does NOT drop `send_args` on Ok), so `resume_transfer` can pick up
-/// from the bytes already sent.
+/// Retain the send arguments only across a pause.
 fn emit_paused(
     transfer_id: u64,
     target: &SocketAddr,
@@ -394,7 +408,7 @@ fn emit_paused(
     total_size: u64,
     bytes_sent: &[AtomicU64],
     on_progress: &OnProgress,
-) -> Result<(), String> {
+) -> Result<SendState, String> {
     let total_done: u64 = bytes_sent.iter().map(|c| c.load(Ordering::Relaxed)).sum();
     on_progress(ProgressUpdate {
         transfer_id,
@@ -410,7 +424,7 @@ fn emit_paused(
         status: TransferStatus::Paused,
         error: None,
     });
-    Ok(())
+    Ok(SendState::Paused)
 }
 
 /// Human-friendly label for the whole transfer, used by the host UI as the
@@ -456,6 +470,7 @@ async fn attempt_send(
     on_progress: OnProgress,
     cancel: CancellationToken,
     pause: CancellationToken,
+    dest: Option<&Destination>,
 ) -> Result<AttemptOutcome, String> {
     let bind_addr: SocketAddr = "0.0.0.0:0".parse().unwrap();
     let mut endpoint =
@@ -484,6 +499,7 @@ async fn attempt_send(
         on_progress,
         cancel,
         pause,
+        dest,
     )
     .await;
     match result {
@@ -509,12 +525,18 @@ async fn attempt_send_inner(
     on_progress: OnProgress,
     cancel: CancellationToken,
     pause: CancellationToken,
+    dest: Option<&Destination>,
 ) -> Result<AttemptOutcome, String> {
     let target = conn.remote_address();
     let (mut ctrl_send, mut ctrl_recv) = conn
         .open_bi()
         .await
         .map_err(|e| format!("open ctrl: {}", e))?;
+    if let Some(d) = dest {
+        if let Err(reason) = d.check(target, &mut ctrl_send, &mut ctrl_recv).await {
+            return Ok(AttemptOutcome::Rejected(reason));
+        }
+    }
     let hello = Hello {
         transfer_id,
         display_name: display_name.clone(),
@@ -527,6 +549,9 @@ async fn attempt_send_inner(
         return Ok(AttemptOutcome::Rejected(
             ack.reject_reason.unwrap_or_else(|| "rejected".into()),
         ));
+    }
+    if dest.is_some_and(|d| !d.valid(target)) {
+        return Ok(AttemptOutcome::Cancelled);
     }
     // Server is the source of truth: bump our counters to whatever it reports.
     for (idx, offset) in ack.resume_offsets {
@@ -665,11 +690,8 @@ async fn attempt_send_inner(
     //     skip the retry loop
     //   * read error / timeout — connection died mid-flight; bubble that up
     //     as an attempt-level error so the outer loop retries
-    let final_status = tokio::time::timeout(
-        Duration::from_secs(60),
-        read_msg::<Status>(&mut ctrl_recv),
-    )
-    .await;
+    let final_status =
+        tokio::time::timeout(Duration::from_secs(60), read_msg::<Status>(&mut ctrl_recv)).await;
     let _ = ctrl_send.finish();
 
     match final_status {

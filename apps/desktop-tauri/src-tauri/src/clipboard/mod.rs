@@ -244,7 +244,15 @@ pub fn send_current(app: &AppHandle, backend: &Backend) -> Result<bool, String> 
         return Err("正在安装更新".into());
     }
     let service = backend.service().ok_or("服务未启动")?;
-    let config = backend.config().ok_or("服务未启动")?;
+    let config = service.config();
+    let directory = service
+        .discovery_service()
+        .directory()
+        .cloned()
+        .ok_or("服务未启动")?;
+    if !directory.list(false).iter().any(|e| e.compatible()) {
+        return Err("没有可用的同频段设备，请确认双方均已升级 AnyDrop".into());
+    }
     let content = io::read()?;
     if matches!(content, Content::Image(_)) && !backend.settings.lock().unwrap().sync_image_enabled
     {
