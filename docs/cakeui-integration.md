@@ -1,6 +1,6 @@
 # CakeUI 接入与外观验证
 
-更新于 2026-12-15。
+更新于 2026-12-24。
 
 ## 样式来源与实现
 
@@ -19,11 +19,11 @@ AnyDrop 的 SCSS 负责应用布局和业务状态；旧变量通过语义映射
 
 ## 安装包与维护
 
-当前使用官方 npm 注册表上的 **`@a1knla/cakeui@0.7.0`**，精确版本、下载地址和 integrity 写入 `yarn.lock`。临时 vendored 安装包已移除，克隆 AnyDrop 后直接 `yarn install --frozen-lockfile` 即可安装。
+桌面端在 `package.json` 中将 `@a1knla/cakeui` 声明为 `latest`。Yarn 将 npm 的解析版本、下载地址和完整性摘要写入 `yarn.lock`。本地和发布流程使用 `yarn install --frozen-lockfile` 安装同一版本。升级时刷新并提交锁文件即可，无需修改依赖声明。
 
 历史版本 0.3.0 的 CakeUI 提交为 `4b6adeb5b5d9ddf222fdcc3b0b0cd11f32b01ec6`，发布标签为 `v0.3.0`。[发布工作流](https://github.com/hatsune-miku/cakeui/actions/runs/35437433832)已成功完成，注册表包摘要与经测试的安装包一致，见 [发布核验记录](verification/cakeui-npm-release.json)。这份核验记录保留为 0.3.0 的历史记录。
 
-后续样式修正继续在 CakeUI 源码完成，经文档、构建、浏览器和安装包检查后发布新版本，再更新 AnyDrop 的精确版本与锁文件。不能只修改 `node_modules`。0.3.0 的 JS / CSS 产物已核对与先前通过迁移检查的本地修订包逐字节一致；原始迁移报告保留当时包名和摘要作为历史记录。
+后续样式修正继续在 CakeUI 源码完成，经文档、构建、浏览器和安装包检查后发布新版本，再刷新 AnyDrop 的锁文件。不能只修改 `node_modules`。0.3.0 的 JS / CSS 产物已核对与先前通过迁移检查的本地修订包逐字节一致；原始迁移报告保留当时包名和摘要作为历史记录。
 
 ## 0.4.0 主题配置
 

@@ -6,10 +6,10 @@
   version "0.1.0"
   resolved "file:vendor/a1knla-cakeui-native-0.1.0.tgz#1fd5ba6e1a0bcd79d321ab432dc3935ddabe1f13"
 
-"@a1knla/cakeui@0.7.0":
-  version "0.7.0"
-  resolved "https://registry.npmjs.org/@a1knla/cakeui/-/cakeui-0.7.0.tgz#9c3b6987ae29f0f0a1463e1ecb20cc2ca8ec72aa"
-  integrity sha512-l+Bv2oN+9s1sCo05cflGtASSLZ2OVpE7txlUHcvIDE2NW2pk5ZoL0jFVeDBhLDipCAi7UiOzZG01H63+00/S5A==
+"@a1knla/cakeui@latest":
+  version "0.10.0"
+  resolved "https://registry.npmjs.org/@a1knla/cakeui/-/cakeui-0.10.0.tgz#f2dfa668b93a55bfc2747b11f7de204cce656e5c"
+  integrity sha512-18fBUvd07UPfIGtevQsY30YF9OmcoNPxxgop2ch39pL0s2RRnss/YmInbEoAB0p+Tq4VrXFiupgDblNYSZqFQQ==
 
 "@babel/code-frame@^7.0.0", "@babel/code-frame@^7.12.13", "@babel/code-frame@^7.29.7":
   version "7.29.7"
